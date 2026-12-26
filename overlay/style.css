@@ -73,8 +73,9 @@ body:not(.locked)::after {
 .cz-shell {
   display: inline-flex;
   flex-direction: column;
-  width: 264px;
+  width: 168px;
   max-width: 100%;
+  background: var(--header-bg);
   box-shadow: var(--shadow-card);
   transition: opacity 150ms ease;
 }
@@ -88,18 +89,18 @@ body:not(.locked)::after {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 28px 10px 10px;
-  min-height: 60px;
-  background: var(--nav-bg);
+  gap: 8px;
+  padding: 6px 22px 8px 8px;
+  min-height: 48px;
+  background: transparent;
 }
 
 .cz-settings-btn {
   position: absolute;
   top: 0;
   right: 0;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: none;
   border-radius: 0;
@@ -152,12 +153,12 @@ body:not(.locked)::after {
 
 .cz-icon-box {
   position: relative;
-  width: 44px;
-  height: 44px;
-  flex: 0 0 44px;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
   border-radius: 0;
   border: 1px solid rgba(38, 198, 218, 0.6);
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.4);
   box-shadow: var(--shadow-card);
   overflow: hidden;
   display: flex;
@@ -218,9 +219,9 @@ body:not(.locked)::after {
 }
 
 .cz-skill-name {
-  font-size: 18px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   color: var(--content-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -230,7 +231,7 @@ body:not(.locked)::after {
 
 .cz-skill-name.idle {
   color: var(--muted-fg);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
 }
 
@@ -240,7 +241,7 @@ body:not(.locked)::after {
 
 .cz-skill-name.error {
   color: var(--color-err);
-  font-size: 14px;
+  font-size: 12px;
 }
 
 /* Kagerou sub-header rows */
@@ -248,9 +249,9 @@ body:not(.locked)::after {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 5px 10px;
-  background: var(--header-bg);
+  gap: 6px;
+  padding: 4px 8px;
+  background: transparent;
   border-top: 1px solid var(--divider);
 }
 
@@ -264,11 +265,11 @@ body:not(.locked)::after {
 .cz-select {
   flex: 1;
   min-width: 0;
-  height: 21px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 4px;
   border-radius: 0;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(31, 31, 31, 0.9);
+  background: rgba(0, 0, 0, 0.35);
   color: var(--content-fg);
   font-family: var(--body-font);
   font-size: 11px;
@@ -281,7 +282,7 @@ body:not(.locked)::after {
 }
 
 .cz-select option {
-  background: #1f1f1f;
+  background: #2b2b2b;
   color: #eeeeee;
 }
 
@@ -289,9 +290,9 @@ body:not(.locked)::after {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
-  padding: 6px 10px;
-  background: var(--header-bg);
+  gap: 3px;
+  padding: 5px 8px;
+  background: transparent;
   border-top: 1px solid var(--divider);
 }
 
@@ -320,13 +321,13 @@ body:not(.locked)::after {
 
 /* Kagerou dropdown/settings drawer */
 .cz-drawer {
-  padding: 8px 10px;
-  background: var(--dropdown-bg);
+  padding: 6px 8px;
+  background: transparent;
   color: var(--dropdown-fg);
   border-top: 1px solid var(--color-accent);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   user-select: text;
   -webkit-user-select: text;
 }
@@ -428,7 +429,8 @@ body:not(.locked)::after {
 
 .cz-inline-checks {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 
 .cz-actions {
