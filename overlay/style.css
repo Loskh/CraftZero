@@ -73,7 +73,7 @@ body:not(.locked)::after {
 .cz-shell {
   display: inline-flex;
   flex-direction: column;
-  width: 168px;
+  width: 148px;
   max-width: 100%;
   background: var(--header-bg);
   box-shadow: var(--shadow-card);
@@ -88,10 +88,12 @@ body:not(.locked)::after {
 .cz-main {
   position: relative;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 6px 22px 8px 8px;
-  min-height: 48px;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 8px 10px;
+  min-height: 112px;
   background: transparent;
 }
 
@@ -153,9 +155,9 @@ body:not(.locked)::after {
 
 .cz-icon-box {
   position: relative;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 36px;
+  width: 72px;
+  height: 72px;
+  flex: 0 0 72px;
   border-radius: 0;
   border: 1px solid rgba(38, 198, 218, 0.6);
   background: rgba(0, 0, 0, 0.4);
@@ -190,7 +192,7 @@ body:not(.locked)::after {
 }
 
 .cz-icon-fallback {
-  font-size: 14px;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: 0.5px;
   color: var(--color-accent);
@@ -214,15 +216,17 @@ body:not(.locked)::after {
 }
 
 .cz-skill-col {
-  flex: 1;
+  width: 100%;
   min-width: 0;
+  text-align: center;
 }
 
 .cz-skill-name {
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
   color: var(--content-fg);
+  text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
