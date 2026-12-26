@@ -19,6 +19,8 @@ namespace CraftZeroExtension.Events
 
         private readonly EventSource _ce;
         private readonly object _stateLock = new object();
+        private readonly object _statsLock = new object();
+        private readonly byte[] _playerBuf = new byte[0x400];
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly List<CraftZeroEvent> _recentEvents = new List<CraftZeroEvent>();
 
@@ -26,6 +28,18 @@ namespace CraftZeroExtension.Events
         private EventInfo _networkReceivedEvent;
         private Delegate _networkReceivedDelegate;
         private bool _subscribed;
+
+        // Cached reflection handles for zero-offset PlayerState reading via FFXIV_ACT_Plugin.
+        private object _dataRepository;
+        private MethodInfo _getPlayerMethod;
+        private object _signatureManager;
+        private MethodInfo _sigReadMethod;
+        private object _sigPlayerValue;
+        private object _readMemory;
+        private MethodInfo _readBufferMethod;
+        private int _lastAttrOffset = -1;
+        private bool _statsReaderReady;
+
         private long _packetCount;
         private ushort _lastOpcode;
         private CraftZeroEvent _lastEvent;
@@ -82,6 +96,7 @@ namespace CraftZeroExtension.Events
                                     {
                                         _ce.LogWarning("Could not locate DataSubscription.NetworkReceived via reflection.");
                                     }
+                                    InitStatsReader(plugin);
                                 }
                             }
                             return;
@@ -221,6 +236,14 @@ namespace CraftZeroExtension.Events
 
                     lock (_stateLock)
                     {
+                        var liveStats = ReadCraftingStats(out _);
+                        if (liveStats != null)
+                        {
+                            evt.craftsmanship = liveStats.craftsmanship;
+                            evt.control = liveStats.control;
+                            evt.maxCp = liveStats.maxCp;
+                        }
+
                         _packetCount++;
                         _lastOpcode = header->MessageType;
                         _lastEvent = evt;
@@ -246,8 +269,197 @@ namespace CraftZeroExtension.Events
             _ce.DispatchToJS(evt);
         }
 
+        private void InitStatsReader(object plugin)
+        {
+            const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            try
+            {
+                var repoProp = plugin.GetType().GetProperty("DataRepository", Flags);
+                var repo = repoProp?.GetValue(plugin);
+                if (repo == null)
+                {
+                    _ce.LogWarning("Stats reader: DataRepository is null.");
+                    return;
+                }
+
+                var getPlayer = repo.GetType().GetMethod("GetPlayer", Flags);
+                var playerProc = repo.GetType().GetField("_playerProcessor", Flags)?.GetValue(repo);
+                var readPlayer = playerProc?.GetType().GetField("_readPlayer", Flags)?.GetValue(playerProc);
+                var sigMgr = readPlayer?.GetType().GetField("_signatureManager", Flags)?.GetValue(readPlayer);
+                var readMem = readPlayer?.GetType().GetField("_readMemory", Flags)?.GetValue(readPlayer);
+
+                if (getPlayer == null || sigMgr == null || readMem == null)
+                {
+                    _ce.LogWarning("Stats reader: missing internal FFXIV_ACT_Plugin reader handles.");
+                    return;
+                }
+
+                var sigRead = sigMgr.GetType().GetMethod("Read", Flags);
+                var sigParamType = sigRead?.GetParameters().FirstOrDefault()?.ParameterType;
+                var sigPlayer = sigParamType != null && sigParamType.IsEnum ? Enum.Parse(sigParamType, "Player") : null;
+                var readBuf = readMem.GetType().GetMethod("ReadBuffer", new[] { typeof(IntPtr), typeof(byte[]), typeof(int) });
+
+                if (sigRead == null || sigPlayer == null || readBuf == null)
+                {
+                    _ce.LogWarning("Stats reader: missing Read/ReadBuffer methods.");
+                    return;
+                }
+
+                lock (_statsLock)
+                {
+                    _dataRepository = repo;
+                    _getPlayerMethod = getPlayer;
+                    _signatureManager = sigMgr;
+                    _sigReadMethod = sigRead;
+                    _sigPlayerValue = sigPlayer;
+                    _readMemory = readMem;
+                    _readBufferMethod = readBuf;
+                    _statsReaderReady = true;
+                }
+                _ce.LogInfo("Stats reader initialized (dynamic PlayerState Attributes[70/71/11] scan).");
+            }
+            catch (Exception ex)
+            {
+                _ce.LogWarning($"Stats reader init failed: {ex.Message}");
+            }
+        }
+
+        private static int ReadPropInt(object obj, string name)
+        {
+            var prop = obj.GetType().GetProperty(name);
+            if (prop == null) return 0;
+            var val = prop.GetValue(obj);
+            return val == null ? 0 : Convert.ToInt32(val);
+        }
+
+        private bool MatchesAttributesAt(int off, int str, int dex, int vit, int intel, int mnd, int pie, int crit, int det)
+        {
+            if (off < 0 || off + 74 * 4 > _playerBuf.Length) return false;
+            return BitConverter.ToInt32(_playerBuf, off + 1 * 4) == str
+                && BitConverter.ToInt32(_playerBuf, off + 2 * 4) == dex
+                && BitConverter.ToInt32(_playerBuf, off + 3 * 4) == vit
+                && BitConverter.ToInt32(_playerBuf, off + 4 * 4) == intel
+                && BitConverter.ToInt32(_playerBuf, off + 5 * 4) == mnd
+                && BitConverter.ToInt32(_playerBuf, off + 6 * 4) == pie
+                && BitConverter.ToInt32(_playerBuf, off + 27 * 4) == crit
+                && BitConverter.ToInt32(_playerBuf, off + 44 * 4) == det;
+        }
+
+        private CraftingStats ReadCraftingStats(out string reason)
+        {
+            lock (_statsLock)
+            {
+                if (!_statsReaderReady)
+                {
+                    reason = "not_initialized";
+                    return null;
+                }
+
+                try
+                {
+                    var player = _getPlayerMethod.Invoke(_dataRepository, null);
+                    if (player == null)
+                    {
+                        reason = "player_null";
+                        return null;
+                    }
+
+                    int jobId = ReadPropInt(player, "JobID");
+                    int str = ReadPropInt(player, "Str");
+                    int dex = ReadPropInt(player, "Dex");
+                    int vit = ReadPropInt(player, "Vit");
+                    int intel = ReadPropInt(player, "Intel");
+                    int mnd = ReadPropInt(player, "Mnd");
+                    int pie = ReadPropInt(player, "Pie");
+                    int crit = ReadPropInt(player, "Crit");
+                    int det = ReadPropInt(player, "Det");
+                    if (str <= 0 && vit <= 0 && crit <= 0)
+                    {
+                        reason = "player_stats_zero";
+                        return null;
+                    }
+
+                    var ptrObj = _sigReadMethod.Invoke(_signatureManager, new[] { _sigPlayerValue });
+                    var playerPtr = ptrObj is IntPtr p ? p : IntPtr.Zero;
+                    if (playerPtr == IntPtr.Zero)
+                    {
+                        reason = "player_ptr_zero";
+                        return null;
+                    }
+
+                    _readBufferMethod.Invoke(_readMemory, new object[] { playerPtr, _playerBuf, _playerBuf.Length });
+
+                    int matchedOffset = -1;
+                    if (_lastAttrOffset >= 0 && MatchesAttributesAt(_lastAttrOffset, str, dex, vit, intel, mnd, pie, crit, det))
+                    {
+                        matchedOffset = _lastAttrOffset;
+                    }
+                    else
+                    {
+                        int maxOff = _playerBuf.Length - 74 * 4;
+                        for (int off = 0; off <= maxOff; off += 4)
+                        {
+                            if (MatchesAttributesAt(off, str, dex, vit, intel, mnd, pie, crit, det))
+                            {
+                                matchedOffset = off;
+                                _lastAttrOffset = off;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (matchedOffset < 0)
+                    {
+                        reason = "stats_pattern_not_found";
+                        return null;
+                    }
+
+                    int maxCp = BitConverter.ToInt32(_playerBuf, matchedOffset + 11 * 4);
+                    int craftsmanship = BitConverter.ToInt32(_playerBuf, matchedOffset + 70 * 4);
+                    int control = BitConverter.ToInt32(_playerBuf, matchedOffset + 71 * 4);
+
+                    if (craftsmanship < 0 || control < 0 || craftsmanship > 50000 || control > 50000)
+                    {
+                        reason = "stats_out_of_range";
+                        return null;
+                    }
+
+                    reason = "ok";
+                    return new CraftingStats
+                    {
+                        ok = true,
+                        jobId = jobId,
+                        craftsmanship = craftsmanship,
+                        control = control,
+                        maxCp = maxCp,
+                        attrOffset = matchedOffset,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    reason = ex.Message;
+                    return null;
+                }
+            }
+        }
+
+        public JObject GetStatsSnapshot()
+        {
+            var stats = ReadCraftingStats(out string reason);
+            if (stats != null)
+            {
+                return JObject.FromObject(stats);
+            }
+            return new JObject
+            {
+                ["ok"] = false,
+                ["reason"] = reason ?? "unknown",
+            };
+        }
+
         public JObject GetSnapshot()
         {
+            var statsObj = GetStatsSnapshot();
             lock (_stateLock)
             {
                 return new JObject
@@ -257,6 +469,7 @@ namespace CraftZeroExtension.Events
                     ["subscribed"] = _subscribed,
                     ["packetCount"] = _packetCount,
                     ["lastOpcode"] = _lastOpcode,
+                    ["craftingStats"] = statsObj,
                     ["lastEvent"] = _lastEvent != null ? JObject.FromObject(_lastEvent) : null,
                     ["recentEvents"] = JArray.FromObject(_recentEvents),
                 };
@@ -319,5 +532,20 @@ namespace CraftZeroExtension.Events
         public bool success;
 
         public uint[] rawParams;
+
+        // Live crafting stats from PlayerState memory (BaseParam 70/71/11).
+        public int craftsmanship;
+        public int control;
+        public int maxCp;
+    }
+
+    public sealed class CraftingStats
+    {
+        public bool ok;
+        public int jobId;
+        public int craftsmanship;
+        public int control;
+        public int maxCp;
+        public int attrOffset;
     }
 }

@@ -20,6 +20,7 @@ namespace CraftZeroExtension
             Name = "CraftZeroExtension";
             InitializeEvents();
             RegisterEventHandler("getCraftZeroState", _ => _eventsModule?.GetSnapshot() ?? new JObject());
+            RegisterEventHandler("getCraftZeroStats", _ => _eventsModule?.GetStatsSnapshot() ?? new JObject());
         }
 
         private void InitializeEvents()

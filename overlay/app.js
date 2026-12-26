@@ -159,6 +159,7 @@
   let currentJobId = 8; // Default CRP until ACT reports player job.
   let currentLevel = 100;
   let currentMaxCp = 640;
+  const liveStats = { craftsmanship: 0, control: 0, maxCp: 0, jobId: 0 };
   let serverOnline = false;
   let pollTimer = null;
   let pollingBusy = false;
@@ -743,6 +744,27 @@
     return null;
   }
 
+  function applyLiveStats(obj) {
+    if (!obj || typeof obj !== "object") return false;
+    const cms = Number(obj.craftsmanship) || 0;
+    const ctrl = Number(obj.control) || 0;
+    const mcp = Number(obj.maxCp) || 0;
+    if (cms <= 0 || ctrl <= 0) return false;
+    liveStats.craftsmanship = cms;
+    liveStats.control = ctrl;
+    if (mcp > 0) {
+      liveStats.maxCp = mcp;
+      currentMaxCp = mcp;
+    }
+    if (obj.jobId >= 8 && obj.jobId <= 15) {
+      liveStats.jobId = Number(obj.jobId);
+    }
+    // Reflect live stats in settings drawer inputs without overwriting manual fallback profiles.
+    if (document.activeElement !== elCfgCraft) elCfgCraft.value = cms;
+    if (document.activeElement !== elCfgControl) elCfgControl.value = ctrl;
+    return true;
+  }
+
   function buildAdvisePayload(syn, recipeInfo, cp, maxCp, mergedBuffs) {
     const prof = getProfile(currentJobId);
 
@@ -795,9 +817,9 @@
         stellar_steady_hand_charges: stellarInitial,
       },
       stats: {
-        craftsmanship: Math.max(1, Number(prof.craftsmanship) || 5400),
-        control: Math.max(1, Number(prof.control) || 4900),
-        cp: Math.max(1, Number(maxCp) || 640),
+        craftsmanship: Math.max(1, liveStats.craftsmanship > 0 ? liveStats.craftsmanship : (Number(prof.craftsmanship) || 5400)),
+        control: Math.max(1, liveStats.control > 0 ? liveStats.control : (Number(prof.control) || 4900)),
+        cp: Math.max(1, Number(maxCp) || liveStats.maxCp || 640),
         level: Math.max(1, Number(currentLevel) || 100),
         manipulation: Boolean(prof.manipulation),
         splendorous_buff: Boolean(prof.splendorous_buff),
@@ -1005,10 +1027,20 @@
     }
 
     if (extState && extState.loaded) {
+      if (extState.craftingStats && extState.craftingStats.ok) {
+        applyLiveStats(extState.craftingStats);
+      }
       summaryLines.push(
         `CraftZeroExtension: 已加载 | 订阅=${extState.subscribed} | 已捕包=${extState.packetCount}` +
         (extState.lastOpcode ? ` | opcode=0x${Number(extState.lastOpcode).toString(16).toUpperCase()}` : "")
       );
+      if (extState.craftingStats && extState.craftingStats.ok) {
+        const cs = extState.craftingStats;
+        summaryLines.push(`实时三围: 作业 ${cs.craftsmanship} / 加工 ${cs.control} / CP ${cs.maxCp} (offset=0x${Number(cs.attrOffset).toString(16).toUpperCase()})`);
+      } else {
+        const reason = extState.craftingStats && extState.craftingStats.reason ? extState.craftingStats.reason : "unavailable";
+        summaryLines.push(`实时三围: 暂未读取 (${reason})`);
+      }
       if (extState.lastEvent) {
         const le = extState.lastEvent;
         summaryLines.push(`最近事件: ${le.kind} recipe=${le.recipeId} step=${le.step} P=${le.progress} Q=${le.quality} D=${le.durability} cond=${le.rawCondition}->${le.condition}`);
@@ -1070,6 +1102,9 @@
       ]);
       if (extState && extState.loaded) {
         setBadge(elStatusAct, `ACT: ${diag.mode.toUpperCase()}`, "ok");
+        if (extState.craftingStats && extState.craftingStats.ok) {
+          applyLiveStats(extState.craftingStats);
+        }
       } else {
         setBadge(elStatusAct, "ACT: 缺扩展", "warn");
       }
@@ -1175,6 +1210,12 @@
     }
 
     const me = await fetchPrimaryCombatant();
+    if (liveStats.craftsmanship <= 0 || liveStats.control <= 0) {
+      const statsResp = await Bridge.call({ call: "getCraftZeroStats" }, 1000);
+      if (statsResp && statsResp.ok) {
+        applyLiveStats(statsResp);
+      }
+    }
     const maxCp = me && me.MaxCP > 0 ? me.MaxCP : currentMaxCp;
     const cp = me && typeof me.CurrentCP === "number" ? me.CurrentCP : maxCp;
     const mergedBuffs = me && Array.isArray(me.Effects)
@@ -1210,6 +1251,7 @@
     if (d.kind === "start") {
       const rid = Number(d.recipeId) || Number.parseInt(settings.manualRecipeId, 10) || 0;
       resetSession();
+      applyLiveStats(d);
       session.active = true;
       session.source = "extension";
       session.recipeId = rid;
@@ -1286,6 +1328,7 @@
 
       session.active = true;
       session.source = "extension";
+      applyLiveStats(d);
 
       if (d.actionId > 0) {
         const czId = Data.resolveActionId("", Number(d.actionId));
