@@ -156,6 +156,7 @@ class AdviseResponse(BaseModel):
     elapsed_ms: float
     can_finish: bool = True
     sims: int = 0
+    sims_executed: int = 0
     value_mode: str = ""
     heads: HeadValues | None = None
     candidates: list[CandidateInfo] = Field(default_factory=list)
@@ -904,6 +905,7 @@ def create_serve_app(
                 elapsed_ms=total_ms,
                 can_finish=bool(can_finish),
                 sims=sims,
+                sims_executed=res.sims_executed,
                 value_mode="decomposed",
                 heads=heads,
                 candidates=candidates,

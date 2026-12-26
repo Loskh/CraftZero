@@ -157,6 +157,7 @@ Completed crafts, depleted durability, and `state.step >= 80` return `terminal: 
   "elapsed_ms": 31.6,
   "can_finish": true,
   "sims": 512,
+  "sims_executed": 512,
   "value_mode": "decomposed",
   "heads": {
     "value": 0.85,
@@ -183,7 +184,7 @@ Completed crafts, depleted durability, and `state.step >= 80` return `terminal: 
     "encoder": "C",
     "num_actions": 38,
     "rules_version": "7.x-20261226.1",
-    "decision_source": "mcts",
+    "decision_source": "search",
     "recipe_id": 36208,
     "rlvl": 740,
     "match_source": "recipe_id",
@@ -198,3 +199,7 @@ Completed crafts, depleted durability, and `state.step >= 80` return `terminal: 
   }
 }
 ```
+
+`sims` is the budget for this search, or zero when the server skips search.
+`sims_executed` counts new simulations only. A single legal action needs zero
+simulations. Candidate `visits` can include earlier turns.
