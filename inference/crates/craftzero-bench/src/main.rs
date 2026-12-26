@@ -53,6 +53,9 @@ enum Cmd {
         serial_lat_seeds: usize,
         #[arg(long)]
         cache_dir: Option<PathBuf>,
+        /// Print seed-0 deterministic finish action traces for each case.
+        #[arg(long, default_value_t = false)]
+        dump_finish_traces: bool,
     },
 }
 
@@ -618,6 +621,10 @@ struct SeedResult {
     steps: i32,
     searches: usize,
     sims_executed: usize,
+    finish_turns: usize,
+    finish_mends: usize,
+    finish_buff_refreshes: usize,
+    finish_trace: Vec<String>,
     latencies_ms: Vec<f64>,
 }
 
@@ -628,6 +635,10 @@ struct CaseMetrics {
     steps: f64,
     searches: usize,
     sims_executed: usize,
+    finish_turns: f64,
+    finish_mends: f64,
+    finish_buff_refreshes: usize,
+    seed0_finish_trace: Vec<String>,
     uncontended_lat_ms: Vec<f64>,
     wall_s: f64,
 }
@@ -643,6 +654,7 @@ fn run_single_seed(
     hcfg: HandoffConfig,
     sims: usize,
     seed_idx: usize,
+    record_finish_trace: bool,
 ) -> SeedResult {
     let had_opening = opening_route.is_some();
     let mut rng = StdRng::seed_from_u64(100_000 + seed_idx as u64);
@@ -663,12 +675,35 @@ fn run_single_seed(
     let mut guaranteed = had_opening;
     let mut searches = 0;
     let mut sims_executed = 0;
+    let mut finish_turns = 0;
+    let mut finish_mends = 0;
+    let mut finish_buff_refreshes = 0;
+    let mut finish_trace = Vec::new();
 
     while !state.is_terminal(env_ctx) && state.step < env_ctx.max_steps {
         let t0 = Instant::now();
         let act = if let Some((fa, origin)) = fixed_advice(&state, ctx, worker_oracle) {
             if origin == "finish" {
                 guaranteed = true;
+                finish_turns += 1;
+                if matches!(fa, Action::ImmaculateMend | Action::MastersMend) {
+                    finish_mends += 1;
+                }
+                if (fa == Action::Veneration && state.veneration > 0)
+                    || (matches!(fa, Action::WasteNot | Action::WasteNot2) && state.waste_not > 0)
+                    || (fa == Action::Manipulation && state.manipulation > 0)
+                {
+                    finish_buff_refreshes += 1;
+                }
+                if record_finish_trace {
+                    finish_trace.push(format!(
+                        "{}(d={}/{},cp={})",
+                        fa.name(),
+                        state.durability,
+                        env_ctx.recipe.durability,
+                        state.cp
+                    ));
+                }
             }
             fa
         } else if let Some(ha) = handoff.advise(&state, worker_oracle) {
@@ -694,6 +729,10 @@ fn run_single_seed(
                 steps: state.step,
                 searches,
                 sims_executed,
+                finish_turns,
+                finish_mends,
+                finish_buff_refreshes,
+                finish_trace,
                 latencies_ms: latencies,
             };
         }
@@ -728,6 +767,10 @@ fn run_single_seed(
         steps: state.step,
         searches,
         sims_executed,
+        finish_turns,
+        finish_mends,
+        finish_buff_refreshes,
+        finish_trace,
         latencies_ms: latencies,
     }
 }
@@ -744,16 +787,18 @@ fn run_val7x_case_sims(
     seeds: usize,
     sims: usize,
     serial_lat_seeds: usize,
+    dump_finish_traces: bool,
 ) -> CaseMetrics {
     let t_sims = Instant::now();
     let serial_n = serial_lat_seeds.min(seeds);
     let mut results: Vec<SeedResult> = Vec::with_capacity(seeds);
     let mut uncontended_lat_ms = Vec::new();
+    let mut seed0_finish_trace = Vec::new();
 
     // 1. Run leading seeds strictly sequentially for uncontended turn latency.
     let serial_oracle = oracle.fork_worker();
     for seed_idx in 0..serial_n {
-        let r = run_single_seed(
+        let mut r = run_single_seed(
             case,
             ctx,
             env_ctx,
@@ -763,7 +808,11 @@ fn run_val7x_case_sims(
             hcfg,
             sims,
             seed_idx,
+            dump_finish_traces && seed_idx == 0,
         );
+        if seed_idx == 0 {
+            seed0_finish_trace = std::mem::take(&mut r.finish_trace);
+        }
         uncontended_lat_ms.extend_from_slice(&r.latencies_ms);
         results.push(r);
     }
@@ -798,6 +847,7 @@ fn run_val7x_case_sims(
                             hcfg,
                             sims,
                             seed_idx,
+                            false,
                         ));
                     }
                     local
@@ -818,6 +868,9 @@ fn run_val7x_case_sims(
     let bust = results.iter().filter(|r| r.bust).count() as f64 / n;
     let lost_guar = results.iter().filter(|r| r.lost_guar).count();
     let steps = results.iter().map(|r| r.steps as f64).sum::<f64>() / n;
+    let finish_turns = results.iter().map(|r| r.finish_turns as f64).sum::<f64>() / n;
+    let finish_mends = results.iter().map(|r| r.finish_mends as f64).sum::<f64>() / n;
+    let finish_buff_refreshes = results.iter().map(|r| r.finish_buff_refreshes).sum();
     CaseMetrics {
         hq,
         bust,
@@ -825,6 +878,10 @@ fn run_val7x_case_sims(
         steps,
         searches: results.iter().map(|r| r.searches).sum(),
         sims_executed: results.iter().map(|r| r.sims_executed).sum(),
+        finish_turns,
+        finish_mends,
+        finish_buff_refreshes,
+        seed0_finish_trace,
         uncontended_lat_ms,
         wall_s: t_sims.elapsed().as_secs_f64(),
     }
@@ -836,12 +893,16 @@ struct SimsAggregate {
     total_bust: f64,
     total_lost_guar: usize,
     total_steps: f64,
+    total_finish_turns: f64,
+    total_finish_mends: f64,
+    total_finish_buff_refreshes: usize,
     searches: usize,
     sims_executed: usize,
     uncontended_lat: Vec<f64>,
     wall_s: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_val7x(
     cases_path: &Path,
     model_path: &Path,
@@ -850,6 +911,7 @@ fn run_val7x(
     threads: usize,
     serial_lat_seeds: usize,
     cache_dir: Option<&Path>,
+    dump_finish_traces: bool,
 ) -> Result<()> {
     let cases: Vec<Val7xCase> = serde_json::from_slice(&std::fs::read(cases_path)?)?;
     let mlp = SafetensorsMlp::load(model_path)?;
@@ -896,6 +958,7 @@ fn run_val7x(
         let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
         let mut summary_parts = Vec::with_capacity(sims_list.len());
+        let mut traces_to_dump: Vec<(usize, Vec<String>)> = Vec::new();
         for (s_idx, &sims) in sims_list.iter().enumerate() {
             let m = run_val7x_case_sims(
                 case,
@@ -908,19 +971,30 @@ fn run_val7x(
                 seeds,
                 sims,
                 serial_lat_seeds,
+                dump_finish_traces,
             );
             summary_parts.push(format!(
-                "budget={sims} {:.1}%({:.1}s) searches={} sims_executed={}",
+                "budget={sims} {:.1}%({:.1}s) steps={:.2} fin={:.2} mend={:.2} ref={} searches={} sims_executed={}",
                 m.hq * 100.0,
                 m.wall_s,
+                m.steps,
+                m.finish_turns,
+                m.finish_mends,
+                m.finish_buff_refreshes,
                 m.searches,
                 m.sims_executed
             ));
+            if dump_finish_traces {
+                traces_to_dump.push((sims, m.seed0_finish_trace));
+            }
             let agg = &mut aggs[s_idx];
             agg.by_axis.entry(case.axis.clone()).or_default().push(m.hq);
             agg.total_bust += m.bust;
             agg.total_lost_guar += m.lost_guar;
             agg.total_steps += m.steps;
+            agg.total_finish_turns += m.finish_turns;
+            agg.total_finish_mends += m.finish_mends;
+            agg.total_finish_buff_refreshes += m.finish_buff_refreshes;
             agg.searches += m.searches;
             agg.sims_executed += m.sims_executed;
             agg.uncontended_lat.extend(m.uncontended_lat_ms);
@@ -933,6 +1007,17 @@ fn run_val7x(
             case.label,
             summary_parts.join(" ")
         );
+        for (sims, trace) in traces_to_dump {
+            eprintln!(
+                "         seed0 finish (budget={sims}, len={}): {}",
+                trace.len(),
+                if trace.is_empty() {
+                    "<none>".to_string()
+                } else {
+                    trace.join(" -> ")
+                }
+            );
+        }
     }
 
     let n_cases = cases.len() as f64;
@@ -958,7 +1043,7 @@ fn run_val7x(
             .map(|(k, v)| format!("{k}={:.2}%", v * 100.0))
             .collect();
         println!(
-            "budget={sims:>4} | searches={} | sims_executed={} | macro={:.2}% ({}) | bust={:.2}% | lost_guar={} | steps={:.2} | lat_1t p50={:.2}ms p95={:.2}ms p99={:.2}ms | wall={:.1}s",
+            "budget={sims:>4} | searches={} | sims_executed={} | macro={:.2}% ({}) | bust={:.2}% | lost_guar={} | steps={:.2} | fin={:.2} mend={:.2} ref={} | lat_1t p50={:.2}ms p95={:.2}ms p99={:.2}ms | wall={:.1}s",
             agg.searches,
             agg.sims_executed,
             macro_hq * 100.0,
@@ -966,6 +1051,9 @@ fn run_val7x(
             (agg.total_bust / n_cases) * 100.0,
             agg.total_lost_guar,
             agg.total_steps / n_cases,
+            agg.total_finish_turns / n_cases,
+            agg.total_finish_mends / n_cases,
+            agg.total_finish_buff_refreshes,
             pct(0.50),
             pct(0.95),
             pct(0.99),
@@ -991,6 +1079,7 @@ fn main() -> Result<()> {
             threads,
             serial_lat_seeds,
             cache_dir,
+            dump_finish_traces,
         } => run_val7x(
             &cases,
             &model,
@@ -999,6 +1088,7 @@ fn main() -> Result<()> {
             threads,
             serial_lat_seeds,
             cache_dir.as_deref(),
+            dump_finish_traces,
         ),
     }
 }

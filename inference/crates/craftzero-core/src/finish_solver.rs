@@ -40,17 +40,17 @@ const ORDERED_LOW_DUR_ACTIONS: [RAction; 11] = [
 ];
 
 const FINISH_BASE_ACTIONS: [Action; 11] = [
-    Action::Veneration,
     Action::Groundwork,
     Action::CarefulSynthesis,
     Action::BasicSynthesis,
     Action::PrudentSynthesis,
     Action::TrainedPerfection,
+    Action::ImmaculateMend,
+    Action::MastersMend,
+    Action::Veneration,
     Action::WasteNot,
     Action::WasteNot2,
     Action::Manipulation,
-    Action::ImmaculateMend,
-    Action::MastersMend,
 ];
 
 const HIGH_RES_ACTIONS: [Action; 9] = [
@@ -598,13 +598,13 @@ impl CoreFinishSolver {
         self.can_reach_key(key, needed_progress, u32::from(steps_left), false)
     }
 
-    pub fn can_reach_key(
+    pub fn reach_steps_key(
         &mut self,
         key: FinishKey,
         needed: u16,
         steps_left: u32,
         intensive: bool,
-    ) -> bool {
+    ) -> Option<u32> {
         let eff = Effects::new()
             .with_muscle_memory(key.muscle_memory.min(7))
             .with_waste_not(key.waste_not.min(15))
@@ -627,7 +627,17 @@ impl CoreFinishSolver {
             u32::from(needed),
             steps_left,
         )
-        .is_some()
+    }
+
+    pub fn can_reach_key(
+        &mut self,
+        key: FinishKey,
+        needed: u16,
+        steps_left: u32,
+        intensive: bool,
+    ) -> bool {
+        self.reach_steps_key(key, needed, steps_left, intensive)
+            .is_some()
     }
 }
 
@@ -829,7 +839,7 @@ impl FinishSolver {
     }
 
     #[inline]
-    fn memo_key(&self, state: &SimState) -> CanFinishMemoKey {
+    fn memo_key_with_steps(&self, state: &SimState, steps_left: i32) -> CanFinishMemoKey {
         // Heart and Soul costs no step or CP and only Intensive Synthesis consumes
         // it in the reduced Normal-condition action set.
         let intensive = state.cp >= 6
@@ -838,20 +848,38 @@ impl FinishSolver {
         CanFinishMemoKey {
             state: FinishKey::from_state(state),
             needed: self.target - state.progress,
-            steps_left: self.ctx.max_steps - state.step,
+            steps_left,
             final_appraisal: state.final_appraisal,
             intensive,
         }
     }
 
-    pub fn can_finish(&mut self, state: &SimState) -> bool {
+    #[inline]
+    fn memo_key(&self, state: &SimState) -> CanFinishMemoKey {
+        self.memo_key_with_steps(state, self.ctx.max_steps - state.step)
+    }
+
+    #[inline]
+    fn can_use_core(&self, state: &SimState, needed: i32) -> bool {
+        self.core.is_some()
+            && state.final_appraisal == 0
+            && (0..=65535).contains(&needed)
+            && state.stellar_steady_hand <= 3
+            && state.muscle_memory <= 7
+            && state.waste_not <= 15
+            && state.veneration <= 7
+            && state.manipulation <= 15
+    }
+
+    pub fn can_finish_within(&mut self, state: &SimState, max_steps_left: i32) -> bool {
         if state.progress >= self.target {
             return true;
         }
-        if state.durability <= 0 || state.step >= self.ctx.max_steps {
+        let steps_left = max_steps_left.min(self.ctx.max_steps - state.step);
+        if state.durability <= 0 || steps_left <= 0 {
             return false;
         }
-        let key = self.memo_key(state);
+        let key = self.memo_key_with_steps(state, steps_left);
         if state.final_appraisal == 0 && self.p_basic > 0 {
             let basic_hits = key.steps_left.min((state.durability + 9) / 10);
             if basic_hits * self.p_basic >= key.needed {
@@ -862,16 +890,8 @@ impl FinishSolver {
             return cached;
         }
 
-        let answer = if let Some(core) = &mut self.core
-            && state.final_appraisal == 0
-            && (0..=65535).contains(&key.needed)
-            && state.stellar_steady_hand <= 3
-            && state.muscle_memory <= 7
-            && state.waste_not <= 15
-            && state.veneration <= 7
-            && state.manipulation <= 15
-        {
-            core.can_reach_key(
+        let answer = if self.can_use_core(state, key.needed) {
+            self.core.as_mut().unwrap().can_reach_key(
                 key.state,
                 key.needed as u16,
                 key.steps_left as u32,
@@ -889,13 +909,57 @@ impl FinishSolver {
                     return false;
                 }
                 let next = apply_action_outcome(&normal, &self.ctx, act, true);
-                self.can_finish(&next)
+                let step_cost = i32::from(!act.is_zero_step());
+                self.can_finish_within(&next, key.steps_left - step_cost)
             })
         };
         if self.can_finish_memo.len() < CAN_FINISH_MEMO_CAP {
             self.can_finish_memo.insert(key, answer);
         }
         answer
+    }
+
+    pub fn can_finish(&mut self, state: &SimState) -> bool {
+        self.can_finish_within(state, self.ctx.max_steps - state.step)
+    }
+
+    fn min_finish_steps(&mut self, state: &SimState) -> Option<i32> {
+        if state.progress >= self.target {
+            return Some(0);
+        }
+        let steps_left = self.ctx.max_steps - state.step;
+        if state.durability <= 0 || steps_left <= 0 {
+            return None;
+        }
+        let key = self.memo_key_with_steps(state, steps_left);
+        if self.can_use_core(state, key.needed) {
+            let core = self.core.as_mut().unwrap();
+            let mut hi = core.reach_steps_key(
+                key.state,
+                key.needed as u16,
+                steps_left as u32,
+                key.intensive,
+            )? as i32;
+            let mut lo = 1;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if let Some(s) = core.reach_steps_key(
+                    key.state,
+                    key.needed as u16,
+                    mid as u32,
+                    key.intensive,
+                ) {
+                    hi = (s as i32).min(mid);
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            return Some(hi);
+        }
+        if !self.can_finish(state) {
+            return None;
+        }
+        (1..=steps_left).find(|&b| self.can_finish_within(state, b))
     }
 
     pub fn is_action_safe(&mut self, state: &SimState, action: Action) -> bool {
@@ -1097,28 +1161,34 @@ impl FinishSolver {
         }
     }
 
-    /// Construct a deterministic Normal-condition finish sequence if `can_finish(state)` is true.
+    /// Construct a minimum-step deterministic Normal-condition finish sequence if reachable.
     pub fn find_finish_sequence(&mut self, state: &SimState) -> Option<Vec<Action>> {
         if state.progress >= self.target {
             return Some(Vec::new());
         }
-        if !self.can_finish(state) {
-            return None;
-        }
-        let mut seq = Vec::new();
         let mut cur = SimState {
             condition: Condition::Normal as u8,
             material_miracle_available: false,
             material_miracle_remaining_us: 0,
             ..*state
         };
+        if !cur.heart_and_soul_active && !cur.heart_and_soul_used {
+            let no_hs = SimState {
+                heart_and_soul_used: true,
+                ..cur
+            };
+            if self.can_finish(&no_hs) {
+                cur = no_hs;
+            }
+        }
+        let mut remaining = self.min_finish_steps(&cur)?;
+        let mut seq = Vec::with_capacity(remaining as usize + 1);
 
         while cur.progress < self.target {
-            let steps_left = self.ctx.max_steps - cur.step;
-            if cur.durability <= 0 || steps_left <= 0 {
+            if cur.durability <= 0 || cur.step >= self.ctx.max_steps || remaining <= 0 {
                 return None;
             }
-            let mut chosen: Option<(Action, SimState)> = None;
+            let mut chosen: Option<(Action, SimState, i32)> = None;
             for act in Self::candidate_actions(&cur) {
                 if act == Action::ImmaculateMend && cur.durability + 30 >= self.max_dur {
                     continue;
@@ -1127,21 +1197,24 @@ impl FinishSolver {
                     continue;
                 }
                 let ns = apply_action_outcome(&cur, &self.ctx, act, true);
+                let step_cost = i32::from(!act.is_zero_step());
                 if ns.progress >= self.target {
-                    chosen = Some((act, ns));
+                    chosen = Some((act, ns, 0));
                     break;
                 }
-                if ns.durability <= 0 || ns.step >= self.ctx.max_steps {
+                if ns.durability <= 0 || ns.step >= self.ctx.max_steps || remaining <= step_cost {
                     continue;
                 }
-                if self.can_finish(&ns) {
-                    chosen = Some((act, ns));
+                let next_remaining = remaining - step_cost;
+                if self.can_finish_within(&ns, next_remaining) {
+                    chosen = Some((act, ns, next_remaining));
                     break;
                 }
             }
-            let (act, nxt) = chosen?;
+            let (act, nxt, next_remaining) = chosen?;
             seq.push(act);
             cur = nxt;
+            remaining = next_remaining;
         }
         Some(seq)
     }
