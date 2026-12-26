@@ -191,6 +191,9 @@
       const idx = (preferredProviderIdx + i) % ICON_PROVIDERS.length;
       urls.push({ idx, url: ICON_PROVIDERS[idx](full) });
     }
+    // Non-HR1 fallbacks in case a mirror lacks _hr1 for newer icons.
+    urls.push({ idx: 0, url: `https://xivapi-v2.xivcdn.com/api/asset?path=${encodeURIComponent(`ui/icon/${full}.tex`)}&format=png` });
+    urls.push({ idx: 1, url: `https://v2.xivapi.com/api/asset?path=${encodeURIComponent(`ui/icon/${full}.tex`)}&format=png` });
     return urls;
   }
 

@@ -267,13 +267,38 @@
     const urls = Data.getIconUrls(meta.iconId);
     if (urls.length === 0) {
       elIcon.classList.remove("visible");
+      elIcon.removeAttribute("src");
       return;
     }
 
+    // If the exact icon is already loaded in the <img>, keep it visible without re-fetching.
+    const currentSrc = elIcon.getAttribute("src") || "";
+    if (
+      currentSrc &&
+      urls.some((u) => u.url === currentSrc) &&
+      elIcon.complete &&
+      elIcon.naturalWidth > 0
+    ) {
+      elIcon.classList.add("visible");
+      elIconBox.classList.add("has-image");
+      return;
+    }
+
+    elIcon.classList.remove("visible");
+
     const token = ++iconLoadToken;
     let attempt = 0;
+    let attemptTimer = null;
+
+    function clearAttemptTimer() {
+      if (attemptTimer) {
+        clearTimeout(attemptTimer);
+        attemptTimer = null;
+      }
+    }
 
     function tryNext() {
+      clearAttemptTimer();
       if (token !== iconLoadToken) return;
       if (attempt >= urls.length) {
         elIcon.classList.remove("visible");
@@ -282,16 +307,28 @@
       }
       const candidate = urls[attempt++];
       elIcon.onload = () => {
+        clearAttemptTimer();
         if (token !== iconLoadToken) return;
         Data.markProviderPreferred(candidate.idx);
         elIcon.classList.add("visible");
         elIconBox.classList.add("has-image");
       };
       elIcon.onerror = () => {
+        clearAttemptTimer();
         if (token !== iconLoadToken) return;
         tryNext();
       };
+      attemptTimer = setTimeout(() => {
+        if (token !== iconLoadToken) return;
+        tryNext();
+      }, 2500);
       elIcon.src = candidate.url;
+      if (elIcon.complete && elIcon.naturalWidth > 0) {
+        clearAttemptTimer();
+        Data.markProviderPreferred(candidate.idx);
+        elIcon.classList.add("visible");
+        elIconBox.classList.add("has-image");
+      }
     }
 
     tryNext();
