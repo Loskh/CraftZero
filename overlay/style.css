@@ -73,11 +73,16 @@ body:not(.locked)::after {
 .cz-shell {
   display: inline-flex;
   flex-direction: column;
-  width: 148px;
+  width: 96px;
   max-width: 100%;
   background: var(--header-bg);
   box-shadow: var(--shadow-card);
   transition: opacity 150ms ease;
+}
+
+.cz-shell.drawer-open,
+.cz-shell:has(.cz-drawer:not(.hidden)) {
+  width: 184px;
 }
 
 .cz-shell.cz-hidden {
@@ -91,9 +96,9 @@ body:not(.locked)::after {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 10px 8px 10px;
-  min-height: 112px;
+  gap: 5px;
+  padding: 10px 6px 8px;
+  min-height: 108px;
   background: transparent;
 }
 
@@ -222,9 +227,9 @@ body:not(.locked)::after {
 }
 
 .cz-skill-name {
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   color: var(--content-fg);
   text-align: center;
   white-space: nowrap;
@@ -235,7 +240,7 @@ body:not(.locked)::after {
 
 .cz-skill-name.idle {
   color: var(--muted-fg);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -245,32 +250,23 @@ body:not(.locked)::after {
 
 .cz-skill-name.error {
   color: var(--color-err);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 /* Kagerou sub-header rows */
 .cz-tier-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   background: transparent;
   border-top: 1px solid var(--divider);
 }
 
-.cz-tier-label {
-  font-size: 11px;
-  color: var(--nav-fg);
-  text-shadow: var(--shadow-text);
-  white-space: nowrap;
-}
-
 .cz-select {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   height: 20px;
-  padding: 0 4px;
+  padding: 0 3px;
   border-radius: 0;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(0, 0, 0, 0.35);
@@ -295,7 +291,7 @@ body:not(.locked)::after {
   flex-direction: column;
   align-items: flex-start;
   gap: 3px;
-  padding: 5px 8px;
+  padding: 5px 6px;
   background: transparent;
   border-top: 1px solid var(--divider);
 }

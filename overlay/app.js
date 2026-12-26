@@ -1220,6 +1220,7 @@
     elBtnSettings.addEventListener("click", () => {
       const hidden = elDrawer.classList.toggle("hidden");
       elBtnSettings.classList.toggle("active", !hidden);
+      elRoot.classList.toggle("drawer-open", !hidden);
       updateWindowVisibility();
       if (!hidden) checkServerHealth();
     });
