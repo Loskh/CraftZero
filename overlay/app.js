@@ -150,6 +150,8 @@
   let session = createEmptySession();
   let primaryPlayer = { id: 0, name: "" };
   let logLinesReceived = 0;
+  const recentLogs = [];
+  let lastProbeJson = "";
   let currentJobId = 8; // Default CRP until ACT reports player job.
   let currentLevel = 100;
   let currentMaxCp = 640;
@@ -193,6 +195,7 @@
   const elCfgSplend = document.getElementById("cfg-splendorous");
 
   const elBtnProbe = document.getElementById("btn-probe");
+  const elBtnCopyProbe = document.getElementById("btn-copy-probe");
   const elBtnDemo = document.getElementById("btn-demo");
   const elBtnReset = document.getElementById("btn-reset");
   const elDebugSummary = document.getElementById("debug-summary");
@@ -534,6 +537,13 @@
     syncQualityTierSelect(false, { low: 0, mid: 0, high: 0 });
   }
 
+  function pushRecentLog(line) {
+    recentLogs.push(line.slice(0, 12).join("|"));
+    if (recentLogs.length > 30) {
+      recentLogs.shift();
+    }
+  }
+
   function handleLogLine(ev) {
     const line = ev && ev.line;
     if (!Array.isArray(line) || line.length < 2) return;
@@ -542,6 +552,7 @@
 
     // 00: Game system log (craft start/finish/fail/cancel).
     if (type === "00") {
+      pushRecentLog(line);
       const msg = line[4] || "";
       if (CRAFT_START_RE.test(msg)) {
         resetSession();
@@ -559,6 +570,7 @@
       const sourceName = line[3] || "";
       const isMe = (primaryPlayer.id && sourceId === primaryPlayer.id) || (primaryPlayer.name && sourceName === primaryPlayer.name);
       if (!isMe) return;
+      pushRecentLog(line);
       const gameActionId = parseInt(line[4], 16) || 0;
       const actionName = line[5] || "";
       const czId = Data.resolveActionId(actionName, gameActionId);
@@ -575,6 +587,7 @@
       const targetName = line[8] || "";
       const isMe = (primaryPlayer.id && targetId === primaryPlayer.id) || (primaryPlayer.name && targetName === primaryPlayer.name);
       if (!isMe) return;
+      pushRecentLog(line);
       const statusId = parseInt(line[2], 16) || 0;
       const duration = Number.parseFloat(line[4]) || 0;
       const count = Number.parseInt(line[9], 10) || 0;
@@ -599,6 +612,7 @@
       const targetName = line[8] || "";
       const isMe = (primaryPlayer.id && targetId === primaryPlayer.id) || (primaryPlayer.name && targetName === primaryPlayer.name);
       if (!isMe) return;
+      pushRecentLog(line);
       const statusId = parseInt(line[2], 16) || 0;
       const spec = Data.STATUS_ID_TO_FIELD[statusId];
       if (!spec) return;
@@ -888,6 +902,49 @@
     }
   }
 
+  function copyTextFallback(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function copyProbeJson() {
+    if (!lastProbeJson) {
+      await runProbe();
+    }
+    if (!lastProbeJson) return;
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(lastProbeJson);
+        copied = true;
+      } catch {
+        copied = copyTextFallback(lastProbeJson);
+      }
+    } else {
+      copied = copyTextFallback(lastProbeJson);
+    }
+    if (elBtnCopyProbe) {
+      const orig = "复制 JSON";
+      elBtnCopyProbe.textContent = copied ? "已复制" : "请看Console";
+      setTimeout(() => {
+        elBtnCopyProbe.textContent = orig;
+      }, 1500);
+    }
+  }
+
   async function runProbe() {
     const diag = Bridge.getDiagnostics();
     const report = {
@@ -898,7 +955,9 @@
       primaryPlayer,
       logLinesReceived,
       combatant: null,
+      hudAddonPresent: null,
       synthesis: null,
+      recentLogs: recentLogs.slice(),
     };
 
     const summaryLines = [];
@@ -910,20 +969,25 @@
       } else {
         summaryLines.push(`OverlayBridge 未就绪 (mode=${diag.mode})`);
       }
+      lastProbeJson = JSON.stringify(report, null, 2);
       elDebugSummary.textContent = summaryLines.join("\n");
-      elDebugRaw.textContent = JSON.stringify(report, null, 2);
+      elDebugRaw.textContent = lastProbeJson;
+      console.log("[CraftZero Probe]", report);
+      console.log("[CraftZero Probe JSON]\n" + lastProbeJson);
       return;
     }
 
     elDebugSummary.textContent = "正在探测 OverlayPlugin 接口...";
-    const [verResp, langResp, rawSyn] = await Promise.all([
+    const [verResp, langResp, rawSyn, rawHud] = await Promise.all([
       Bridge.call({ call: "getVersion" }, 1500),
       Bridge.call({ call: "getLanguage" }, 1500),
       Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" }, 2500),
+      Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Hud" }, 2500),
     ]);
     report.version = verResp;
     report.language = langResp;
     report.synthesis = rawSyn;
+    report.hudAddonPresent = rawHud === null || rawHud === undefined ? false : (rawHud && rawHud.__error ? rawHud.__error : Object.keys(rawHud).length > 0);
 
     const combQuery = primaryPlayer.id
       ? { call: "getCombatants", ids: [primaryPlayer.id] }
@@ -941,13 +1005,16 @@
         Level: me.Level,
         CurrentCP: me.CurrentCP,
         MaxCP: me.MaxCP,
-        EffectsCount: Array.isArray(me.Effects) ? me.Effects.length : 0,
+        Effects: Array.isArray(me.Effects)
+          ? me.Effects.map((e) => ({ BuffID: e.BuffID, Stack: e.Stack, Timer: e.Timer }))
+          : [],
       };
     }
 
     const syn = parseSynthesisAddon(rawSyn);
     if (rawSyn === null || rawSyn === undefined) {
-      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回 null（请确认已打开制作窗口，或当前 OverlayPlugin 版本支持该方法）");
+      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回 null");
+      summaryLines.push(`Hud Addon 可用: ${report.hudAddonPresent}`);
     } else if (rawSyn && rawSyn.__error) {
       summaryLines.push(`getFFXIVCSAddonSlow 调用异常: ${rawSyn.__error}`);
     } else if (typeof rawSyn === "object" && Object.keys(rawSyn).length === 0) {
@@ -966,13 +1033,18 @@
     if (verResp && verResp.version) {
       summaryLines.push(`OverlayPlugin: ${verResp.version}${langResp && langResp.region ? ` | ${langResp.region}` : ""}`);
     }
-    summaryLines.push(`LogLine 计数: ${logLinesReceived}`);
+    summaryLines.push(`LogLine 计数: ${logLinesReceived} | 已缓存相关日志: ${recentLogs.length}`);
 
     elDebugSummary.textContent = summaryLines.join("\n");
     try {
-      elDebugRaw.textContent = JSON.stringify(report, null, 2);
+      lastProbeJson = JSON.stringify(report, null, 2);
+      elDebugRaw.textContent = lastProbeJson;
+      console.log("[CraftZero Probe]", report);
+      console.log("[CraftZero Probe JSON]\n" + lastProbeJson);
     } catch {
-      elDebugRaw.textContent = String(report);
+      lastProbeJson = String(report);
+      elDebugRaw.textContent = lastProbeJson;
+      console.log("[CraftZero Probe]", report);
     }
   }
 
@@ -1276,6 +1348,11 @@
     elBtnProbe.addEventListener("click", () => {
       runProbe();
     });
+    if (elBtnCopyProbe) {
+      elBtnCopyProbe.addEventListener("click", () => {
+        copyProbeJson();
+      });
+    }
     elBtnDemo.addEventListener("click", () => runDemoTest());
     elBtnReset.addEventListener("click", () => {
       resetSession();
