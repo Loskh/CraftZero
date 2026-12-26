@@ -149,6 +149,7 @@
 
   let session = createEmptySession();
   let primaryPlayer = { id: 0, name: "" };
+  let logLinesReceived = 0;
   let currentJobId = 8; // Default CRP until ACT reports player job.
   let currentLevel = 100;
   let currentMaxCp = 640;
@@ -536,6 +537,7 @@
   function handleLogLine(ev) {
     const line = ev && ev.line;
     if (!Array.isArray(line) || line.length < 2) return;
+    logLinesReceived += 1;
     const type = line[0];
 
     // 00: Game system log (craft start/finish/fail/cancel).
@@ -886,19 +888,116 @@
     }
   }
 
+  async function runProbe() {
+    const diag = Bridge.getDiagnostics();
+    const report = {
+      time: new Date().toISOString(),
+      bridge: diag,
+      version: null,
+      language: null,
+      primaryPlayer,
+      logLinesReceived,
+      combatant: null,
+      synthesis: null,
+    };
+
+    const summaryLines = [];
+    if (!diag.available) {
+      if (!diag.hasOverlayPluginApi && !diag.wsUrl) {
+        summaryLines.push("未检测到 OverlayPluginApi（请在 ACT OverlayPlugin 中加载，或附加 ?OVERLAY_WS=...）");
+      } else if (diag.hasOverlayPluginApi && !diag.apiReady) {
+        summaryLines.push("已检测到 OverlayPluginApi，但 ready=false，正在等待初始化...");
+      } else {
+        summaryLines.push(`OverlayBridge 未就绪 (mode=${diag.mode})`);
+      }
+      elDebugSummary.textContent = summaryLines.join("\n");
+      elDebugRaw.textContent = JSON.stringify(report, null, 2);
+      return;
+    }
+
+    elDebugSummary.textContent = "正在探测 OverlayPlugin 接口...";
+    const [verResp, langResp, rawSyn] = await Promise.all([
+      Bridge.call({ call: "getVersion" }, 1500),
+      Bridge.call({ call: "getLanguage" }, 1500),
+      Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" }, 2500),
+    ]);
+    report.version = verResp;
+    report.language = langResp;
+    report.synthesis = rawSyn;
+
+    const combQuery = primaryPlayer.id
+      ? { call: "getCombatants", ids: [primaryPlayer.id] }
+      : primaryPlayer.name
+        ? { call: "getCombatants", names: [primaryPlayer.name] }
+        : { call: "getCombatants" };
+    const combResp = await Bridge.call(combQuery, 1500);
+    const combList = combResp && Array.isArray(combResp.combatants) ? combResp.combatants : [];
+    const me = combList[0] || null;
+    if (me) {
+      report.combatant = {
+        ID: me.ID,
+        Name: me.Name,
+        Job: me.Job,
+        Level: me.Level,
+        CurrentCP: me.CurrentCP,
+        MaxCP: me.MaxCP,
+        EffectsCount: Array.isArray(me.Effects) ? me.Effects.length : 0,
+      };
+    }
+
+    const syn = parseSynthesisAddon(rawSyn);
+    if (rawSyn === null || rawSyn === undefined) {
+      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回 null（请确认已打开制作窗口，或当前 OverlayPlugin 版本支持该方法）");
+    } else if (rawSyn && rawSyn.__error) {
+      summaryLines.push(`getFFXIVCSAddonSlow 调用异常: ${rawSyn.__error}`);
+    } else if (typeof rawSyn === "object" && Object.keys(rawSyn).length === 0) {
+      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回空对象 {}（常见于内存结构不匹配或未读取到节点）");
+    } else if (!syn) {
+      summaryLines.push(`已收到 Synthesis 对象（${Object.keys(rawSyn).length} 个字段），但未识别到有效制作字段，请查看下方原始 JSON`);
+    } else {
+      const rid = session.matchedRecipe ? `#${session.matchedRecipe.recipe_id}` : "未匹配";
+      const tq = resolveTargetQuality(session.matchedRecipe, session.isCollectable, session.collectabilityTiers);
+      summaryLines.push(`配方: ${syn.itemName || "-"} (${rid}) | 目标品质: ${tq === null ? "满品质" : tq}`);
+      summaryLines.push(`步数: ${syn.uiStep} (step=${syn.step}) | 球色: ${syn.conditionText || "通常"} (${syn.condition})`);
+      summaryLines.push(`进展: ${syn.progress}/${syn.maxProgress} | 品质: ${syn.quality}/${syn.maxQuality}`);
+      summaryLines.push(`耐久: ${syn.durability}/${syn.maxDurability} | CP: ${me ? `${me.CurrentCP}/${me.MaxCP}` : "-"}`);
+    }
+
+    if (verResp && verResp.version) {
+      summaryLines.push(`OverlayPlugin: ${verResp.version}${langResp && langResp.region ? ` | ${langResp.region}` : ""}`);
+    }
+    summaryLines.push(`LogLine 计数: ${logLinesReceived}`);
+
+    elDebugSummary.textContent = summaryLines.join("\n");
+    try {
+      elDebugRaw.textContent = JSON.stringify(report, null, 2);
+    } catch {
+      elDebugRaw.textContent = String(report);
+    }
+  }
+
   async function pollOnce(forceUpdateRaw) {
     if (pollingBusy) return;
     pollingBusy = true;
 
-    const avail = Bridge.isAvailable();
+    const diag = Bridge.getDiagnostics();
+    const avail = diag.available;
     setBadge(
       elStatusAct,
-      avail ? `ACT: ${Bridge.getMode().toUpperCase()}` : "ACT: 独立模式",
+      avail
+        ? `ACT: ${diag.mode.toUpperCase()}`
+        : diag.hasOverlayPluginApi
+          ? "ACT: 等待就绪"
+          : "ACT: 等待连接",
       avail ? "ok" : "warn"
     );
 
     if (!avail) {
+      if (forceUpdateRaw) {
+        await runProbe();
+      }
       pollingBusy = false;
+      scheduleNextPoll(800);
       return;
     }
 
@@ -1174,7 +1273,9 @@
       session.lastFingerprint = "";
     });
 
-    elBtnProbe.addEventListener("click", () => pollOnce(true));
+    elBtnProbe.addEventListener("click", () => {
+      runProbe();
+    });
     elBtnDemo.addEventListener("click", () => runDemoTest());
     elBtnReset.addEventListener("click", () => {
       resetSession();

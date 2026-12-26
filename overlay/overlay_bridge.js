@@ -10,6 +10,7 @@
   const wsPending = new Map();
   let cefQueue = [];
   let cefReady = false;
+  let cefTimer = null;
   let started = false;
   let mode = "standalone";
   let reconnectTimer = null;
@@ -37,6 +38,12 @@
     }
   }
 
+  function subscribeRegistered() {
+    if (started && listeners.size > 0) {
+      sendRaw({ call: "subscribe", events: Array.from(listeners.keys()) });
+    }
+  }
+
   function connectWs() {
     if (!wsUrl) return;
     mode = "ws";
@@ -51,9 +58,7 @@
     ws.addEventListener("open", () => {
       wsReady = true;
       flushWs();
-      if (started && listeners.size > 0) {
-        sendRaw({ call: "subscribe", events: Array.from(listeners.keys()) });
-      }
+      subscribeRegistered();
     });
 
     ws.addEventListener("message", (ev) => {
@@ -95,6 +100,7 @@
   }
 
   function initCef() {
+    if (wsUrl) return;
     if (global.OverlayPluginApi && global.OverlayPluginApi.ready) {
       mode = "cef";
       cefReady = true;
@@ -103,11 +109,17 @@
         const [msg, cb] = cefQueue.shift();
         global.OverlayPluginApi.callHandler(JSON.stringify(msg), cb);
       }
+      subscribeRegistered();
       return;
     }
     if (global.OverlayPluginApi) {
       mode = "cef";
-      setTimeout(initCef, 300);
+    }
+    if (!cefTimer) {
+      cefTimer = setTimeout(() => {
+        cefTimer = null;
+        initCef();
+      }, 300);
     }
   }
 
@@ -142,6 +154,15 @@
     isAvailable() {
       return mode === "ws" ? wsReady : mode === "cef" && cefReady;
     },
+    getDiagnostics() {
+      return {
+        mode,
+        available: this.isAvailable(),
+        hasOverlayPluginApi: Boolean(global.OverlayPluginApi),
+        apiReady: Boolean(global.OverlayPluginApi && global.OverlayPluginApi.ready),
+        wsUrl: wsUrl || null,
+      };
+    },
     addListener(eventName, fn) {
       if (!listeners.has(eventName)) {
         listeners.set(eventName, []);
@@ -154,7 +175,8 @@
       const idx = list.indexOf(fn);
       if (idx >= 0) list.splice(idx, 1);
     },
-    call(payload) {
+    call(payload, timeoutMs) {
+      const limit = Number(timeoutMs) > 0 ? Number(timeoutMs) : 2500;
       return new Promise((resolve) => {
         if (wsUrl) {
           if (!wsReady) {
@@ -166,9 +188,9 @@
           const timer = setTimeout(() => {
             if (wsPending.has(seq)) {
               wsPending.delete(seq);
-              resolve(null);
+              resolve({ __error: "timeout" });
             }
-          }, 1500);
+          }, limit);
           wsPending.set(seq, (resp) => {
             clearTimeout(timer);
             resolve(resp);
@@ -176,30 +198,42 @@
           sendRaw(msg);
           return;
         }
-        if (mode !== "cef") {
+        if (!cefReady || !global.OverlayPluginApi) {
           resolve(null);
           return;
         }
-        sendRaw(payload, (raw) => {
-          if (raw === null || raw === undefined) {
-            resolve(null);
-            return;
-          }
-          try {
-            resolve(typeof raw === "string" ? JSON.parse(raw) : raw);
-          } catch {
-            resolve(null);
-          }
-        });
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          resolve({ __error: "timeout" });
+        }, limit);
+        try {
+          sendRaw(payload, (raw) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (raw === null || raw === undefined) {
+              resolve(null);
+              return;
+            }
+            try {
+              resolve(typeof raw === "string" ? JSON.parse(raw) : raw);
+            } catch {
+              resolve({ __raw: String(raw) });
+            }
+          });
+        } catch (err) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve({ __error: String(err) });
+        }
       });
     },
     start() {
       started = true;
-      const events = Array.from(listeners.keys());
-      if (events.length === 0) return;
-      if (wsUrl || mode === "cef") {
-        sendRaw({ call: "subscribe", events });
-      }
+      subscribeRegistered();
     },
   };
 })(window);
