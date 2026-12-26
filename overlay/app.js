@@ -960,8 +960,6 @@
       logLinesReceived,
       combatant: null,
       craftZeroExtension: null,
-      hudAddonPresent: null,
-      synthesis: null,
       recentLogs: recentLogs.slice(),
     };
 
@@ -982,19 +980,15 @@
       return;
     }
 
-    elDebugSummary.textContent = "正在探测 OverlayPlugin 接口...";
-    const [verResp, langResp, extState, rawSyn, rawHud] = await Promise.all([
+    elDebugSummary.textContent = "正在探测 OverlayPlugin 与 CraftZeroExtension...";
+    const [verResp, langResp, extState] = await Promise.all([
       Bridge.call({ call: "getVersion" }, 1500),
       Bridge.call({ call: "getLanguage" }, 1500),
       Bridge.call({ call: "getCraftZeroState" }, 1500),
-      Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" }, 2500),
-      Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Hud" }, 2500),
     ]);
     report.version = verResp;
     report.language = langResp;
     report.craftZeroExtension = extState;
-    report.synthesis = rawSyn;
-    report.hudAddonPresent = rawHud === null || rawHud === undefined ? false : (rawHud && rawHud.__error ? rawHud.__error : Object.keys(rawHud).length > 0);
 
     const combQuery = primaryPlayer.id
       ? { call: "getCombatants", ids: [primaryPlayer.id] }
@@ -1026,27 +1020,11 @@
       if (extState.lastEvent) {
         const le = extState.lastEvent;
         summaryLines.push(`最近事件: ${le.kind} recipe=${le.recipeId} step=${le.step} P=${le.progress} Q=${le.quality} D=${le.durability} cond=${le.rawCondition}->${le.condition}`);
+      } else {
+        summaryLines.push("暂未捕获制作包（请在游戏里开始制作或使用一个技能后再次探测）");
       }
     } else {
-      summaryLines.push("CraftZeroExtension: 未加载（请将 CraftZeroExtension.dll 加入 ACT 插件列表）");
-    }
-
-    const syn = parseSynthesisAddon(rawSyn);
-    if (rawSyn === null || rawSyn === undefined) {
-      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回 null（国服 7.x 可使用 CraftZeroExtension）");
-    } else if (rawSyn && rawSyn.__error) {
-      summaryLines.push(`getFFXIVCSAddonSlow 调用异常: ${rawSyn.__error}`);
-    } else if (typeof rawSyn === "object" && Object.keys(rawSyn).length === 0) {
-      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回空对象 {}（常见于内存结构不匹配或未读取到节点）");
-    } else if (!syn) {
-      summaryLines.push(`已收到 Synthesis 对象（${Object.keys(rawSyn).length} 个字段），但未识别到有效制作字段，请查看下方原始 JSON`);
-    } else {
-      const rid = session.matchedRecipe ? `#${session.matchedRecipe.recipe_id}` : "未匹配";
-      const tq = resolveTargetQuality(session.matchedRecipe, session.isCollectable, session.collectabilityTiers);
-      summaryLines.push(`配方: ${syn.itemName || "-"} (${rid}) | 目标品质: ${tq === null ? "满品质" : tq}`);
-      summaryLines.push(`步数: ${syn.uiStep} (step=${syn.step}) | 球色: ${syn.conditionText || "通常"} (${syn.condition})`);
-      summaryLines.push(`进展: ${syn.progress}/${syn.maxProgress} | 品质: ${syn.quality}/${syn.maxQuality}`);
-      summaryLines.push(`耐久: ${syn.durability}/${syn.maxDurability} | CP: ${me ? `${me.CurrentCP}/${me.MaxCP}` : "-"}`);
+      summaryLines.push("CraftZeroExtension: 未加载（请将 CraftZeroExtension.dll 加入 ACT 插件列表并启用）");
     }
 
     if (verResp && verResp.version) {
@@ -1092,145 +1070,16 @@
       return;
     }
 
-    let nextDelay = 800;
+    let nextDelay = 3000;
     try {
-      const rawAddon = await Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" });
-      const syn = parseSynthesisAddon(rawAddon);
-      if (!syn) {
-        if (session.isCollectable) {
-          session.isCollectable = false;
-          session.collectabilityTiers = { low: 0, mid: 0, high: 0 };
-          syncQualityTierSelect(false, session.collectabilityTiers);
-        }
-        if (forceUpdateRaw) updateDebugView(null, 0, currentMaxCp, rawAddon);
-        pollingBusy = false;
-        scheduleNextPoll(nextDelay);
-        return;
-      }
-
-      nextDelay = Math.max(100, Number(settings.pollMs) || 250);
-
-      // Query primary player combatant for job, level, CP, and Buffs.
-      const query = primaryPlayer.id
-        ? { call: "getCombatants", ids: [primaryPlayer.id] }
-        : primaryPlayer.name
-          ? { call: "getCombatants", names: [primaryPlayer.name] }
-          : { call: "getCombatants" };
-      const combResp = await Bridge.call(query);
-      const combList = combResp && Array.isArray(combResp.combatants) ? combResp.combatants : [];
-      const me = combList[0] || null;
-
-      let cp = currentMaxCp;
-      let maxCp = currentMaxCp;
-      let combatantBuffs = {};
-      if (me) {
-        if (!primaryPlayer.id && me.ID) {
-          primaryPlayer.id = Number(me.ID) || 0;
-        }
-        if (!primaryPlayer.name && me.Name) {
-          primaryPlayer.name = String(me.Name);
-        }
-        if (me.Job >= 8 && me.Job <= 15 && me.Job !== currentJobId) {
-          currentJobId = me.Job;
-          syncSettingsUI();
-        }
-        if (me.Level > 0) currentLevel = me.Level;
-        if (me.MaxCP > 0) {
-          maxCp = me.MaxCP;
-          currentMaxCp = me.MaxCP;
-        }
-        if (typeof me.CurrentCP === "number") cp = me.CurrentCP;
-        combatantBuffs = parseCombatantEffects(me);
-      }
-
-      const recipeKey = `${syn.itemName}|${syn.maxDurability}|${syn.maxProgress}|${syn.maxQuality}|${currentJobId}|${settings.manualRecipeId}`;
-      if (recipeKey !== session.recipeKey) {
-        resetSession();
-        session.active = true;
-        session.recipeKey = recipeKey;
-        session.matchedRecipe = await lookupRecipe(syn);
-      }
-
-      // Resolve collectable state & tiers from AddonSynthesis, falling back to XIVAPI Recipe metadata.
-      const synTiers = syn.collectabilityTiers || { low: 0, mid: 0, high: 0 };
-      let isCollectable = Boolean(syn.isCollectable);
-      let tiers = { low: synTiers.low, mid: synTiers.mid, high: synTiers.high };
-
-      if (!syn.normalByLiteral && session.matchedRecipe && session.matchedRecipe.recipe_id) {
-        const rid = session.matchedRecipe.recipe_id;
-        if (!isCollectable || !hasValidCollectableTiers(tiers)) {
-          if (session.collectableMetaRecipeId !== rid) {
-            session.collectableMetaRecipeId = rid;
-            session.collectableMeta = await lookupCollectableMeta(rid);
-          }
-          if (session.collectableMeta && session.collectableMeta.isCollectable) {
-            isCollectable = true;
-            tiers = {
-              low: tiers.low || session.collectableMeta.low,
-              mid: tiers.mid || session.collectableMeta.mid,
-              high: tiers.high || session.collectableMeta.high,
-            };
-          }
-        }
-      }
-
-      session.isCollectable = isCollectable;
-      session.collectabilityTiers = tiers;
-      syncQualityTierSelect(session.isCollectable, session.collectabilityTiers);
-
-      if (forceUpdateRaw || !elDrawer.classList.contains("hidden")) {
-        updateDebugView(syn, cp, maxCp, rawAddon);
-      }
-
-      if (!session.matchedRecipe) {
-        renderError("未匹配配方");
-        pollingBusy = false;
-        scheduleNextPoll(nextDelay);
-        return;
-      }
-
-      const mergedBuffs = Object.assign({}, session.logBuffs, syn.effects, combatantBuffs);
-      const payload = buildAdvisePayload(syn, session.matchedRecipe, cp, maxCp, mergedBuffs);
-      const fp = JSON.stringify([
-        payload.recipe.recipe_id,
-        payload.recipe.stellar_steady_hand_charges,
-        payload.target_quality,
-        payload.stats.specialist,
-        payload.stats.craftsmanship,
-        payload.stats.control,
-        payload.stats.manipulation,
-        payload.stats.splendorous_buff,
-        payload.state.step,
-        payload.state.progress,
-        payload.state.quality,
-        payload.state.durability,
-        payload.state.cp,
-        payload.state.condition,
-        payload.state.inner_quiet,
-        payload.state.muscle_memory,
-        payload.state.waste_not,
-        payload.state.veneration,
-        payload.state.innovation,
-        payload.state.great_strides,
-        payload.state.manipulation,
-        payload.state.final_appraisal,
-        payload.state.stellar_steady_hand,
-        payload.state.stellar_steady_hand_charges,
-        payload.state.trained_perfection_active,
-        payload.state.trained_perfection_used,
-        payload.state.heart_and_soul_active,
-        payload.state.heart_and_soul_used,
-        payload.state.quick_innovation_used,
-        payload.state.careful_obs_used,
-        payload.state.expedience_active,
-        payload.state.combo,
-        payload.state.material_miracle_available,
-        Math.round(payload.state.material_miracle_remaining_seconds),
+      const [extState] = await Promise.all([
+        Bridge.call({ call: "getCraftZeroState" }, 1500),
+        fetchPrimaryCombatant(),
       ]);
-
-      if (fp !== session.lastFingerprint) {
-        session.lastFingerprint = fp;
-        await requestAdvise(payload);
+      if (extState && extState.loaded) {
+        setBadge(elStatusAct, `ACT: ${diag.mode.toUpperCase()}`, "ok");
+      } else {
+        setBadge(elStatusAct, "ACT: 缺扩展", "warn");
       }
     } catch (err) {
       console.error("[CraftZeroOverlay] poll error:", err);
@@ -1464,9 +1313,7 @@
     session.lastFingerprint = "";
     if (session.source === "extension" && session.active && session.matchedRecipe && session.extState) {
       adviseFromExtension();
-    } else if (Bridge.isAvailable()) {
-      pollOnce(false);
-    } else if (serverOnline) {
+    } else if (!Bridge.isAvailable() && serverOnline) {
       runDemoTest();
     }
   }
