@@ -154,7 +154,6 @@
 
   // DOM references.
   const elRoot = document.getElementById("cz-root");
-  const elNavSub = document.getElementById("nav-sub");
   const elIconBox = document.getElementById("skill-icon-box");
   const elIcon = document.getElementById("skill-icon");
   const elIconFallback = document.getElementById("skill-icon-fallback");
@@ -219,7 +218,6 @@
     elSkillName.textContent = message || "等待制作";
     elSkillName.className = "cz-skill-name idle";
     elSkillGauge.className = "cz-gauge idle";
-    if (elNavSub) elNavSub.textContent = "";
     updateWindowVisibility();
   }
 
@@ -264,9 +262,6 @@
     elIconBox.className = "cz-icon-box";
     elIconFallback.textContent = meta.name.slice(0, 1);
     elSkillGauge.className = "cz-gauge";
-    if (elNavSub && session.recipeId > 0) {
-      elNavSub.textContent = `#${session.recipeId}`;
-    }
     updateWindowVisibility();
 
     const urls = Data.getIconUrls(meta.iconId);

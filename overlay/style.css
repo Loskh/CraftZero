@@ -83,92 +83,50 @@ body:not(.locked)::after {
   display: none;
 }
 
-/* Top nav bar (kagerou narrow-nav style) */
-.cz-nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 1.75rem;
-  background: var(--nav-bg);
-  color: var(--nav-fg);
-  box-shadow: var(--shadow-card);
-  z-index: 3;
-}
-
-.cz-nav-left {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  height: 100%;
-  padding-right: 6px;
-}
-
-.cz-nav-accent {
-  width: 3px;
-  height: 100%;
-  background: var(--color-accent);
-  flex: 0 0 3px;
-}
-
-.cz-nav-title {
-  padding-left: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--nav-fg);
-  text-shadow: var(--shadow-text);
-  white-space: nowrap;
-}
-
-.cz-nav-sub {
-  margin-left: 6px;
-  font-size: 11px;
-  color: var(--muted-fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cz-nav-buttons {
-  display: flex;
-  align-items: center;
-  height: 100%;
-}
-
-.cz-nav-btn {
-  width: 1.75rem;
-  height: 100%;
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  color: var(--nav-fg);
-  fill: var(--nav-fg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 150ms ease, fill 150ms ease;
-}
-
-.cz-nav-btn:hover {
-  background: var(--cell-bg);
-}
-
-.cz-nav-btn.active {
-  fill: var(--color-accent);
-  background: rgba(38, 198, 218, 0.14);
-}
-
 /* Main action display row */
 .cz-main {
   position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px 10px;
+  padding: 8px 28px 10px 10px;
   min-height: 60px;
-  background: var(--content-bg);
+  background: var(--nav-bg);
+}
+
+.cz-settings-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nav-fg);
+  fill: var(--nav-fg);
+  opacity: 0.45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: opacity 150ms ease, background-color 150ms ease, fill 150ms ease;
+}
+
+.cz-shell:hover .cz-settings-btn,
+.cz-settings-btn:focus-visible,
+.cz-settings-btn.active {
+  opacity: 1;
+}
+
+.cz-settings-btn:hover {
+  background: var(--cell-bg);
+}
+
+.cz-settings-btn.active {
+  fill: var(--color-accent);
+  background: rgba(38, 198, 218, 0.14);
 }
 
 .cz-gauge {
@@ -329,10 +287,10 @@ body:not(.locked)::after {
 
 .cz-options {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 10px 6px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 10px;
   background: var(--header-bg);
   border-top: 1px solid var(--divider);
 }
