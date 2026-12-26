@@ -7,6 +7,7 @@
 
   const STORAGE_KEY = "craftzero_overlay_settings_v1";
   const ITEM_ID_CACHE_KEY = "craftzero_item_id_cache_v1";
+  const COLLECTABLE_CACHE_KEY = "craftzero_collectable_cache_v1";
 
   const DEFAULT_SETTINGS = {
     serverUrl: inferDefaultServerUrl(),
@@ -15,6 +16,8 @@
     useSpecialist: false,
     useStellarSteadyHand: false,
     useMaterialMiracle: false,
+    qualityTier: "max",
+    collectableTier: "max",
     defaultStellarCharges: 1,
     manualRecipeId: "",
     profiles: {},
@@ -79,8 +82,25 @@
     }
   }
 
+  function loadCollectableCache() {
+    try {
+      return JSON.parse(localStorage.getItem(COLLECTABLE_CACHE_KEY) || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  function saveCollectableCache() {
+    try {
+      localStorage.setItem(COLLECTABLE_CACHE_KEY, JSON.stringify(collectableCache));
+    } catch {
+      // Ignore.
+    }
+  }
+
   const settings = loadSettings();
   const itemIdCache = loadItemCache();
+  const collectableCache = loadCollectableCache();
 
   function getProfile(jobId) {
     const key = String(jobId);
@@ -107,6 +127,10 @@
       active: false,
       recipeKey: "",
       matchedRecipe: null,
+      isCollectable: false,
+      collectabilityTiers: { low: 0, mid: 0, high: 0 },
+      collectableMetaRecipeId: 0,
+      collectableMeta: null,
       lastObservedAction: null,
       combo: 0,
       trainedPerfectionUsed: false,
@@ -148,6 +172,7 @@
   const elOptSpecialist = document.getElementById("opt-specialist");
   const elOptStellar = document.getElementById("opt-stellar");
   const elOptMiracle = document.getElementById("opt-miracle");
+  const elOptQualityTier = document.getElementById("opt-quality-tier");
 
   const elBtnSettings = document.getElementById("btn-settings");
   const elDrawer = document.getElementById("settings-drawer");
@@ -251,10 +276,62 @@
     tryNext();
   }
 
+  let lastTierOptionsKey = "";
+
+  function hasValidCollectableTiers(tiers) {
+    if (!tiers) return false;
+    return tiers.low > 0 || tiers.mid > 0 || tiers.high > 0;
+  }
+
+  function getActiveTierOptions(isCollectable, tiers) {
+    const options = [{ value: "zero", label: "0 品质" }];
+    if (isCollectable && hasValidCollectableTiers(tiers)) {
+      if (tiers.low > 0) options.push({ value: "tier1", label: `一档 (${tiers.low})` });
+      if (tiers.mid > 0) options.push({ value: "tier2", label: `二档 (${tiers.mid})` });
+      if (tiers.high > 0) options.push({ value: "tier3", label: `三档 (${tiers.high})` });
+    }
+    options.push({ value: "max", label: "满品质" });
+    return options;
+  }
+
+  function syncQualityTierSelect(isCollectable, tiers) {
+    const effectiveCollectable = Boolean(isCollectable && hasValidCollectableTiers(tiers));
+    const options = getActiveTierOptions(effectiveCollectable, tiers);
+    const desired = effectiveCollectable ? settings.collectableTier : settings.qualityTier;
+    const validValue = options.some((o) => o.value === desired) ? desired : "max";
+    const key = JSON.stringify([options, validValue]);
+    if (key === lastTierOptionsKey) return;
+    lastTierOptionsKey = key;
+
+    elOptQualityTier.innerHTML = "";
+    for (const opt of options) {
+      const el = document.createElement("option");
+      el.value = opt.value;
+      el.textContent = opt.label;
+      if (opt.value === validValue) el.selected = true;
+      elOptQualityTier.appendChild(el);
+    }
+    elOptQualityTier.value = validValue;
+  }
+
+  function resolveTargetQuality(recipeInfo, isCollectable, tiers) {
+    const effectiveCollectable = Boolean(isCollectable && hasValidCollectableTiers(tiers));
+    const options = getActiveTierOptions(effectiveCollectable, tiers);
+    const desired = effectiveCollectable ? settings.collectableTier : settings.qualityTier;
+    const tier = options.some((o) => o.value === desired) ? desired : "max";
+    const maxQ = recipeInfo && recipeInfo.quality > 0 ? recipeInfo.quality : 0;
+    if (tier === "zero") return 0;
+    if (tier === "tier1" && tiers && tiers.low > 0) return maxQ > 0 ? Math.min(maxQ, tiers.low * 10) : tiers.low * 10;
+    if (tier === "tier2" && tiers && tiers.mid > 0) return maxQ > 0 ? Math.min(maxQ, tiers.mid * 10) : tiers.mid * 10;
+    if (tier === "tier3" && tiers && tiers.high > 0) return maxQ > 0 ? Math.min(maxQ, tiers.high * 10) : tiers.high * 10;
+    return null;
+  }
+
   function syncSettingsUI() {
     elOptSpecialist.checked = Boolean(settings.useSpecialist);
     elOptStellar.checked = Boolean(settings.useStellarSteadyHand);
     elOptMiracle.checked = Boolean(settings.useMaterialMiracle);
+    syncQualityTierSelect(session.isCollectable, session.collectabilityTiers);
 
     const prof = getProfile(currentJobId);
     elCfgCraft.value = prof.craftsmanship;
@@ -327,6 +404,24 @@
     return Number.isFinite(val) ? val : fallback;
   }
 
+  function isNodeVisible(node) {
+    if (!node || typeof node !== "object") return false;
+    const flags =
+      typeof node.NodeFlags === "number"
+        ? node.NodeFlags
+        : node.AtkResNode && typeof node.AtkResNode.NodeFlags === "number"
+          ? node.AtkResNode.NodeFlags
+          : null;
+    if (flags === null) return true;
+    return (flags & 0x10) !== 0;
+  }
+
+  function extractPositiveIntIfVisible(node) {
+    if (!isNodeVisible(node)) return 0;
+    const v = extractInt(node, 0);
+    return v > 0 ? v : 0;
+  }
+
   function parseSynthesisAddon(raw) {
     if (!raw || typeof raw !== "object") return null;
     const itemName = extractText(raw.ItemName);
@@ -341,6 +436,14 @@
     const currentQuality = extractInt(raw.CurrentQuality, 0);
     const maxQuality = extractInt(raw.MaxQuality, 0);
     const currentDurability = extractInt(raw.CurrentDurability, startingDurability);
+
+    const hqLiteral = extractText(raw.HQLiteral);
+    const collectableByLiteral = /收藏价值|collectab|収集価値/i.test(hqLiteral);
+    const normalByLiteral = /^(?:hq|优质率|优质|hq率)/i.test(hqLiteral);
+    const lowTier = normalByLiteral ? 0 : extractPositiveIntIfVisible(raw.CollectabilityLow);
+    const midTier = normalByLiteral ? 0 : extractPositiveIntIfVisible(raw.CollectabilityMid);
+    const highTier = normalByLiteral ? 0 : extractPositiveIntIfVisible(raw.CollectabilityHigh);
+    const isCollectable = Boolean(!normalByLiteral && (collectableByLiteral || lowTier > 0 || midTier > 0 || highTier > 0));
 
     const effects = {};
     for (let i = 1; i <= 9; i++) {
@@ -370,6 +473,10 @@
       maxQuality,
       durability: currentDurability,
       maxDurability: startingDurability,
+      hqLiteral,
+      normalByLiteral,
+      isCollectable,
+      collectabilityTiers: { low: lowTier, mid: midTier, high: highTier },
       effects,
     };
   }
@@ -423,6 +530,7 @@
 
   function resetSession() {
     session = createEmptySession();
+    syncQualityTierSelect(false, { low: 0, mid: 0, high: 0 });
   }
 
   function handleLogLine(ev) {
@@ -528,6 +636,44 @@
     return null;
   }
 
+  async function lookupCollectableMeta(recipeId) {
+    if (!recipeId || recipeId <= 0) return null;
+    const key = String(recipeId);
+    if (Object.prototype.hasOwnProperty.call(collectableCache, key)) {
+      return collectableCache[key];
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
+    try {
+      const url = `https://xivapi-v2.xivcdn.com/api/sheet/Recipe/${recipeId}?fields=ItemResult.IsCollectable,CollectableMetadataKey,CollectableMetadata`;
+      const resp = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const fields = json && json.fields;
+      const isColl = Boolean(fields && fields.ItemResult && fields.ItemResult.fields && fields.ItemResult.fields.IsCollectable === true);
+      let meta = { isCollectable: false, low: 0, mid: 0, high: 0 };
+      if (isColl) {
+        const mf = fields.CollectableMetadata && fields.CollectableMetadata.fields;
+        const low = Number(mf && (mf.LowCollectability ?? mf.BaseCollectableRating)) || 0;
+        const mid = Number(mf && (mf.MidCollectability ?? mf.MidCollectableRating)) || 0;
+        const high = Number(mf && (mf.HighCollectability ?? mf.HighCollectableRating)) || 0;
+        meta = {
+          isCollectable: true,
+          low: low > 0 ? Math.trunc(low) : 0,
+          mid: mid > 0 ? Math.trunc(mid) : 0,
+          high: high > 0 ? Math.trunc(high) : 0,
+        };
+      }
+      collectableCache[key] = meta;
+      saveCollectableCache();
+      return meta;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
   async function lookupRecipe(syn) {
     if (recipeLookupAbort) {
       recipeLookupAbort.abort();
@@ -611,6 +757,7 @@
     miracleRemaining = Math.min(45, Math.max(0, miracleRemaining));
 
     const miracleAvailable = settings.useMaterialMiracle && !session.materialMiracleUsed && miracleRemaining <= 0;
+    const targetQuality = resolveTargetQuality(recipeInfo, session.isCollectable, session.collectabilityTiers);
 
     return {
       schema_version: 4,
@@ -618,7 +765,7 @@
       state_source: "live",
       observed_action: session.lastObservedAction,
       starting_quality: syn.step === 0 ? syn.quality : 0,
-      target_quality: null,
+      target_quality: targetQuality,
       sims: Math.min(2048, Math.max(1, Number(settings.sims) || 512)),
       recipe: {
         recipe_id: recipeInfo.recipe_id ?? null,
@@ -716,7 +863,13 @@
     const parts = [];
     if (syn) {
       const rid = session.matchedRecipe ? `#${session.matchedRecipe.recipe_id}` : "未匹配";
-      parts.push(`配方: ${syn.itemName || "-"} (${rid})`);
+      const tq = resolveTargetQuality(session.matchedRecipe, session.isCollectable, session.collectabilityTiers);
+      const tqText = tq === null ? "满品质" : String(tq);
+      const typeText = session.isCollectable && hasValidCollectableTiers(session.collectabilityTiers)
+        ? `收藏品 (${session.collectabilityTiers.low}/${session.collectabilityTiers.mid}/${session.collectabilityTiers.high})`
+        : "普通配方";
+      parts.push(`配方: ${syn.itemName || "-"} (${rid}) | ${typeText}`);
+      parts.push(`目标品质: ${tqText}`);
       parts.push(`步数: ${syn.uiStep} (step=${syn.step}) | 球色: ${syn.conditionText || "通常"} (${syn.condition})`);
       parts.push(`进展: ${syn.progress}/${syn.maxProgress} | 品质: ${syn.quality}/${syn.maxQuality}`);
       parts.push(`耐久: ${syn.durability}/${syn.maxDurability} | CP: ${cp}/${maxCp}`);
@@ -754,6 +907,11 @@
       const rawAddon = await Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" });
       const syn = parseSynthesisAddon(rawAddon);
       if (!syn) {
+        if (session.isCollectable) {
+          session.isCollectable = false;
+          session.collectabilityTiers = { low: 0, mid: 0, high: 0 };
+          syncQualityTierSelect(false, session.collectabilityTiers);
+        }
         if (forceUpdateRaw) updateDebugView(null, 0, currentMaxCp, rawAddon);
         pollingBusy = false;
         scheduleNextPoll(nextDelay);
@@ -797,6 +955,33 @@
         session.matchedRecipe = await lookupRecipe(syn);
       }
 
+      // Resolve collectable state & tiers from AddonSynthesis, falling back to XIVAPI Recipe metadata.
+      const synTiers = syn.collectabilityTiers || { low: 0, mid: 0, high: 0 };
+      let isCollectable = Boolean(syn.isCollectable);
+      let tiers = { low: synTiers.low, mid: synTiers.mid, high: synTiers.high };
+
+      if (!syn.normalByLiteral && session.matchedRecipe && session.matchedRecipe.recipe_id) {
+        const rid = session.matchedRecipe.recipe_id;
+        if (!isCollectable || !hasValidCollectableTiers(tiers)) {
+          if (session.collectableMetaRecipeId !== rid) {
+            session.collectableMetaRecipeId = rid;
+            session.collectableMeta = await lookupCollectableMeta(rid);
+          }
+          if (session.collectableMeta && session.collectableMeta.isCollectable) {
+            isCollectable = true;
+            tiers = {
+              low: tiers.low || session.collectableMeta.low,
+              mid: tiers.mid || session.collectableMeta.mid,
+              high: tiers.high || session.collectableMeta.high,
+            };
+          }
+        }
+      }
+
+      session.isCollectable = isCollectable;
+      session.collectabilityTiers = tiers;
+      syncQualityTierSelect(session.isCollectable, session.collectabilityTiers);
+
       if (forceUpdateRaw || !elDrawer.classList.contains("hidden")) {
         updateDebugView(syn, cp, maxCp, rawAddon);
       }
@@ -813,6 +998,7 @@
       const fp = JSON.stringify([
         payload.recipe.recipe_id,
         payload.recipe.stellar_steady_hand_charges,
+        payload.target_quality,
         payload.stats.specialist,
         payload.stats.craftsmanship,
         payload.stats.control,
@@ -927,6 +1113,19 @@
 
     elOptMiracle.addEventListener("change", () => {
       settings.useMaterialMiracle = elOptMiracle.checked;
+      saveSettings();
+      session.lastFingerprint = "";
+      if (Bridge.isAvailable()) pollOnce(false);
+      else if (serverOnline) runDemoTest();
+    });
+
+    elOptQualityTier.addEventListener("change", () => {
+      const val = elOptQualityTier.value;
+      if (session.isCollectable && hasValidCollectableTiers(session.collectabilityTiers)) {
+        settings.collectableTier = val;
+      } else {
+        settings.qualityTier = val === "zero" ? "zero" : "max";
+      }
       saveSettings();
       session.lastFingerprint = "";
       if (Bridge.isAvailable()) pollOnce(false);

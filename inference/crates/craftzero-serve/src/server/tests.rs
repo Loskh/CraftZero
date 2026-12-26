@@ -352,6 +352,12 @@ async fn http_endpoints_overlay_cors_lookup_and_numeric_actions() {
         assert!(head.contains(expected_ct), "path={path} head={head}");
         assert!(head.contains("access-control-allow-origin: *"));
         assert!(!body.is_empty(), "path={path}");
+        if path == "/overlay" || path == "/overlay/index.html" {
+            assert!(
+                body.contains("opt-quality-tier"),
+                "missing tier select in {path}"
+            );
+        }
     }
 
     // /recipes/lookup rejects empty filter and matches valid query.
@@ -411,6 +417,16 @@ async fn http_endpoints_overlay_cors_lookup_and_numeric_actions() {
     req_str["observed_action"] = json!("Observe");
     let (st, _, _) = send_http(addr, "POST", "/advise", Some(&req_str.to_string())).await;
     assert_eq!(st, 200);
+
+    // target_quality=0 and intermediate collectable tier values are accepted.
+    for tq in [0, 2900] {
+        let mut req_tq = req_json.clone();
+        req_tq["target_quality"] = json!(tq);
+        let (st, _, body) = send_http(addr, "POST", "/advise", Some(&req_tq.to_string())).await;
+        assert_eq!(st, 200, "tq={tq} body={body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["meta"]["target_quality"], tq);
+    }
 
     // Out-of-range numeric observed_action returns 422.
     let mut req_bad = req_json;

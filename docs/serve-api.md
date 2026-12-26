@@ -292,5 +292,5 @@ ACT OverlayPlugin setup:
 1. Start `craftzero-serve`.
 2. In ACT -> **OverlayPlugin** -> **New** -> Type: `Custom` / Preset: `MiniParse`.
 3. Set the URL to `http://127.0.0.1:8765/overlay`.
-4. By default the overlay displays only the recommended action icon (loaded via `xivapi-v2.xivcdn.com` with fallbacks to `v2.xivapi.com` and `cafemaker.wakingsands.com`), Chinese action name, and three toggle checkboxes: **专家技能** (`specialist`), **宇宙稳手** (`stellar_steady_hand`), and **奇迹之材** (`material_miracle`).
+4. By default the overlay displays only the recommended action icon (loaded via `xivapi-v2.xivcdn.com` with fallbacks to `v2.xivapi.com` and `cafemaker.wakingsands.com`), Chinese action name, a target quality tier dropdown (`0 品质` / `满品质` for regular recipes, plus the three collectability tiers for collectables mapped to `target_quality`), and three toggle checkboxes: **专家技能** (`specialist`), **宇宙稳手** (`stellar_steady_hand`), and **奇迹之材** (`material_miracle`).
 5. Hover the top-right corner and click `⚙` to configure player stats (craftsmanship/control/Manipulation/Splendorous), run `Synthesis` addon probes, or trigger a preview test call.
