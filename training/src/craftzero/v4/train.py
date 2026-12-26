@@ -1,7 +1,6 @@
 """Resumable V4.1+ training for the canonical decomposed policy & value heads."""
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -14,13 +13,9 @@ import torch
 
 from craftzero.model.network import CraftResNetMLP
 from craftzero.v4.encoding import schema
+from craftzero.v4.evaluation import fingerprint
 from craftzero.v4.losses import compute_calibration_metrics, compute_decomposed_loss
 from craftzero.v4.panels import ROOT, SEED
-
-
-def fingerprint(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def read(
@@ -97,29 +92,34 @@ def train(args):
     device = torch.device(args.device)
     out = ROOT / args.name
     source = ROOT / args.data
-    old = ROOT / args.warm / "best.pt"
-    model = CraftResNetMLP.load_checkpoint(old)[0]
+    if args.scratch:
+        args.warm = None
+    old = None if args.scratch else ROOT / args.warm / "best.pt"
     train_path = source / f"train-{args.arm}.npz"
     composition = source / "composition.json"
     if composition.exists():
         replay = json.loads(composition.read_text())
         if (
-            args.warm != replay["config"]["warm"]
-            or args.scratch
+            old is None
+            or args.warm != replay["config"]["warm"]
             or args.smoke
             or args.arm != "mix"
             or fingerprint(old) != replay["config"]["inputs"].get(str(old))
             or any(fingerprint(source / name) != sha for name, sha in replay["outputs"].items())
         ):
             raise ValueError("Generation training must use the same policy and replay files")
-    w_anchor_kl = float(getattr(args, "anchor_kl", 0.0))
-    w_anchor_val = float(getattr(args, "anchor_val", 0.0))
+    if args.anchor_kl is None:
+        args.anchor_kl = 0.0 if args.scratch else 0.04
+    if args.anchor_val is None:
+        args.anchor_val = 0.0 if args.scratch else 0.08
+    if args.terminal is None:
+        args.terminal = 0.0 if args.scratch else 0.75
+    w_anchor_kl = args.anchor_kl
+    w_anchor_val = args.anchor_val
     has_anchor = (w_anchor_kl > 0.0) or (w_anchor_val > 0.0)
     if w_anchor_kl < 0.0 or w_anchor_val < 0.0 or (args.scratch and has_anchor):
         raise ValueError("Invalid warm-start regularization")
-    if args.scratch:
-        torch.manual_seed(args.seed)
-        model = CraftResNetMLP(model.config)
+    model = CraftResNetMLP() if old is None else CraftResNetMLP.load_checkpoint(old)[0]
     model.to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4, foreach=False)
     sched = (
@@ -146,7 +146,7 @@ def train(args):
         hardware=torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
         train_sha=fingerprint(train_path),
         dev_sha=fingerprint(dev_path),
-        source_sha=fingerprint(old),
+        source_sha=fingerprint(old) if old is not None else None,
         train=len(tr[0]),
         dev=len(val[0]),
         architecture=asdict(model.config),
@@ -256,12 +256,13 @@ def parser():
     p = argparse.ArgumentParser()
     p.add_argument("name")
     p.add_argument("--data", required=True)
-    p.add_argument("--warm", default="exit44_soup")
-    p.add_argument("--scratch", action="store_true")
-    p.add_argument("--anchor-kl", type=float, default=0.04)
-    p.add_argument("--anchor-val", type=float, default=0.08)
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--warm", default="exit44_soup")
+    source.add_argument("--scratch", action="store_true")
+    p.add_argument("--anchor-kl", type=float)
+    p.add_argument("--anchor-val", type=float)
     p.add_argument("--filter-demos", action="store_true", default=argparse.SUPPRESS)
-    p.add_argument("--terminal", type=float, default=0.75)
+    p.add_argument("--terminal", type=float)
     p.add_argument("--policy-miss-weight", type=float, default=1.0)
     p.add_argument("--cosine", action="store_true", default=argparse.SUPPRESS)
     p.add_argument("--arm", choices=["control", "mix"], default="mix")

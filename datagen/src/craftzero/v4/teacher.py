@@ -242,7 +242,7 @@ def worker(job):
     torch.set_num_threads(1)
     seed = cfg["seed"]
     case = scenario(index, seed)
-    model = None if _REMOTE_STATE is not None else network(Path(cfg["path"]))
+    model = None if _REMOTE_STATE is not None else network(Path(cfg["path"]), cfg["sha256"])
     explore = ExplorationConfig.from_cfg(cfg)
     data = dict(
         case=asdict(case),

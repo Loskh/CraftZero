@@ -9,10 +9,10 @@ import numpy as np
 
 from craftzero.sim.conditions import VERSION
 from craftzero.v4.encoding import ACTIONS, SCHEMA
+from craftzero.v4.evaluation import fingerprint
 from craftzero.v4.materials import tables
 from craftzero.v4.panels import ROOT, SEED
 from craftzero.v4.sampling import MECHANISMS, partitions
-from craftzero.v4.train import fingerprint
 
 
 def fraction(generation, generations=8):

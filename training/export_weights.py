@@ -5,19 +5,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import struct
 from pathlib import Path
 
 import numpy as np
-import torch
 
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+from craftzero.model.encoder import SCHEMA
+from craftzero.model.network import CraftResNetMLP
 
 
 def write_safetensors(
@@ -75,16 +70,18 @@ def export_checkpoint(
     model_name: str | None = None,
     rules_version: str = "7.x-20261226.1",
 ) -> dict[str, object]:
-    payload = torch.load(pt_path, map_location="cpu", weights_only=False)
-    cfg = payload["config"]
-    sd = payload["state_dict"]
-    meta_src = payload.get("meta") or {}
-
-    tensors: dict[str, np.ndarray] = {}
-    for k, v in sd.items():
-        if not isinstance(v, torch.Tensor):
-            continue
-        tensors[k] = v.detach().cpu().to(torch.float32).numpy()
+    with pt_path.open("rb") as source:
+        source_sha = hashlib.file_digest(source, "sha256").hexdigest()
+        source.seek(0)
+        model, meta_src = CraftResNetMLP.load_checkpoint(source)
+    cfg = model.config
+    if cfg.hidden_dim < 2 or cfg.num_blocks < 1:
+        raise ValueError("Expected a nonempty residual network and prediction heads")
+    if not math.isfinite(cfg.step_penalty) or not (
+        0 < cfg.max_remaining_steps_scale * 2 <= float(np.finfo(np.float32).max)
+    ):
+        raise ValueError("Invalid value head configuration")
+    tensors = {k: v.float().numpy() for k, v in model.state_dict().items()}
 
     name = model_name
     if not name:
@@ -99,19 +96,19 @@ def export_checkpoint(
         epoch = str(meta_src["epoch"])
 
     metadata = {
-        "schema": "cz-v4.1",
-        "encoder": str(cfg.get("encoder", "C")),
-        "input_dim": str(cfg["input_dim"]),
-        "hidden_dim": str(cfg["hidden_dim"]),
-        "num_blocks": str(cfg["num_blocks"]),
-        "num_actions": str(cfg["num_actions"]),
-        "value_mode": str(cfg.get("value_mode", "decomposed")),
-        "step_penalty": str(cfg.get("step_penalty", 0.001)),
-        "max_remaining_steps_scale": str(cfg.get("max_remaining_steps_scale", 60.0)),
+        "schema": SCHEMA,
+        "encoder": cfg.encoder,
+        "input_dim": str(cfg.input_dim),
+        "hidden_dim": str(cfg.hidden_dim),
+        "num_blocks": str(cfg.num_blocks),
+        "num_actions": str(cfg.num_actions),
+        "value_mode": "decomposed",
+        "step_penalty": str(cfg.step_penalty),
+        "max_remaining_steps_scale": str(cfg.max_remaining_steps_scale),
         "model_name": name,
         "epoch": epoch,
         "rules_version": rules_version,
-        "source_sha256": _sha256(pt_path),
+        "source_sha256": source_sha,
     }
 
     write_safetensors(out_path, tensors, metadata)

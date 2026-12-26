@@ -13,6 +13,9 @@ use crate::{BatchOutput, ModelInfo, NeuralBackend};
 
 const LN_EPS: f32 = 1e-5;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone)]
 struct LinearLayer {
     in_dim: usize,
@@ -24,29 +27,14 @@ struct LinearLayer {
 }
 
 impl LinearLayer {
-    fn from_tensors(st: &SafeTensors<'_>, prefix: &str) -> Result<Self> {
-        let w_name = format!("{prefix}.weight");
-        let b_name = format!("{prefix}.bias");
-        let w_view = st
-            .tensor(&w_name)
-            .with_context(|| format!("missing tensor '{w_name}'"))?;
-        let b_view = st
-            .tensor(&b_name)
-            .with_context(|| format!("missing tensor '{b_name}'"))?;
-        if w_view.dtype() != safetensors::Dtype::F32 || b_view.dtype() != safetensors::Dtype::F32 {
-            bail!("expected F32 tensors for layer '{prefix}'");
-        }
-        let w_shape = w_view.shape();
-        if w_shape.len() != 2 {
-            bail!("expected 2D weight for '{w_name}', got {w_shape:?}");
-        }
-        let out_dim = w_shape[0];
-        let in_dim = w_shape[1];
-        let w_raw = bytes_to_f32_vec(w_view.data())?;
-        let bias = bytes_to_f32_vec(b_view.data())?;
-        if bias.len() != out_dim {
-            bail!("bias len mismatch for '{b_name}': {} != {out_dim}", bias.len());
-        }
+    fn from_tensors(
+        st: &SafeTensors<'_>,
+        prefix: &str,
+        in_dim: usize,
+        out_dim: usize,
+    ) -> Result<Self> {
+        let w_raw = read_tensor(st, &format!("{prefix}.weight"), &[out_dim, in_dim])?;
+        let bias = read_tensor(st, &format!("{prefix}.bias"), &[out_dim])?;
         // Transpose [out_dim, in_dim] -> [in_dim, out_dim]
         let mut weight_t = vec![0.0_f32; in_dim * out_dim];
         for o in 0..out_dim {
@@ -133,22 +121,11 @@ struct LayerNorm {
 }
 
 impl LayerNorm {
-    fn from_tensors(st: &SafeTensors<'_>, prefix: &str) -> Result<Self> {
-        let w_view = st
-            .tensor(&format!("{prefix}.weight"))
-            .with_context(|| format!("missing '{prefix}.weight'"))?;
-        let b_view = st
-            .tensor(&format!("{prefix}.bias"))
-            .with_context(|| format!("missing '{prefix}.bias'"))?;
-        let weight = bytes_to_f32_vec(w_view.data())?;
-        let bias = bytes_to_f32_vec(b_view.data())?;
-        if weight.len() != bias.len() {
-            bail!("LayerNorm shape mismatch for '{prefix}'");
-        }
+    fn from_tensors(st: &SafeTensors<'_>, prefix: &str, dim: usize) -> Result<Self> {
         Ok(Self {
-            dim: weight.len(),
-            weight,
-            bias,
+            dim,
+            weight: read_tensor(st, &format!("{prefix}.weight"), &[dim])?,
+            bias: read_tensor(st, &format!("{prefix}.bias"), &[dim])?,
         })
     }
 
@@ -190,12 +167,12 @@ struct ResMLPBlock {
 }
 
 impl ResMLPBlock {
-    fn from_tensors(st: &SafeTensors<'_>, idx: usize) -> Result<Self> {
+    fn from_tensors(st: &SafeTensors<'_>, idx: usize, dim: usize) -> Result<Self> {
         let p = format!("blocks.{idx}");
         Ok(Self {
-            norm: LayerNorm::from_tensors(st, &format!("{p}.norm"))?,
-            fc1: LinearLayer::from_tensors(st, &format!("{p}.fc1"))?,
-            fc2: LinearLayer::from_tensors(st, &format!("{p}.fc2"))?,
+            norm: LayerNorm::from_tensors(st, &format!("{p}.norm"), dim)?,
+            fc1: LinearLayer::from_tensors(st, &format!("{p}.fc1"), dim, dim)?,
+            fc2: LinearLayer::from_tensors(st, &format!("{p}.fc2"), dim, dim)?,
         })
     }
 }
@@ -227,10 +204,18 @@ fn softplus(x: f32) -> f32 {
     }
 }
 
-fn bytes_to_f32_vec(bytes: &[u8]) -> Result<Vec<f32>> {
-    if !bytes.len().is_multiple_of(4) {
-        bail!("tensor byte length {} is not a multiple of 4", bytes.len());
+fn read_tensor(st: &SafeTensors<'_>, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+    let tensor = st
+        .tensor(name)
+        .with_context(|| format!("missing tensor '{name}'"))?;
+    if tensor.dtype() != safetensors::Dtype::F32 || tensor.shape() != shape {
+        bail!(
+            "expected F32 {shape:?} for '{name}', got {:?} {:?}",
+            tensor.dtype(),
+            tensor.shape()
+        );
     }
+    let bytes = tensor.data();
     let mut out = Vec::with_capacity(bytes.len() / 4);
     for &chunk in bytes.as_chunks::<4>().0 {
         out.push(f32::from_le_bytes(chunk));
@@ -305,29 +290,18 @@ impl SafetensorsMlp {
         let path_ref = path.as_ref();
         let bytes = std::fs::read(path_ref)
             .with_context(|| format!("failed to read model weights '{}'", path_ref.display()))?;
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let file_sha256 = format!("{:x}", hasher.finalize());
+        Self::from_bytes(path_ref, &bytes)
+    }
 
-        // Parse safetensors header metadata manually for __metadata__
-        if bytes.len() < 8 {
-            bail!("safetensors file too short");
-        }
-        let header_len = u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as usize;
-        if 8 + header_len > bytes.len() {
-            bail!("safetensors header length exceeds file size");
-        }
-        let header_json: serde_json::Value = serde_json::from_slice(&bytes[8..8 + header_len])
-            .context("invalid safetensors header JSON")?;
-        let meta = header_json
-            .get("__metadata__")
-            .and_then(serde_json::Value::as_object);
-        let get_meta = |k: &str, def: &str| -> String {
-            meta.and_then(|m| m.get(k))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(def)
-                .to_string()
-        };
+    fn from_bytes(path_ref: &Path, bytes: &[u8]) -> Result<Self> {
+        let (_, metadata) =
+            SafeTensors::read_metadata(bytes).context("invalid safetensors header")?;
+        let meta = metadata
+            .metadata()
+            .as_ref()
+            .context("missing model metadata")?;
+        let get_meta =
+            |k: &str, default: &str| meta.get(k).map_or(default, String::as_str).to_owned();
 
         let schema = get_meta("schema", "");
         let encoder = get_meta("encoder", "");
@@ -335,10 +309,13 @@ impl SafetensorsMlp {
         let hidden_dim: usize = get_meta("hidden_dim", "0").parse().unwrap_or(0);
         let num_blocks: usize = get_meta("num_blocks", "0").parse().unwrap_or(0);
         let num_actions: usize = get_meta("num_actions", "0").parse().unwrap_or(0);
-        let step_penalty: f64 = get_meta("step_penalty", "0.001").parse().unwrap_or(0.001);
+        let step_penalty: f64 = get_meta("step_penalty", "0.001")
+            .parse()
+            .context("invalid step_penalty")?;
         let max_rem_scale: f64 = get_meta("max_remaining_steps_scale", "60.0")
             .parse()
-            .unwrap_or(60.0);
+            .context("invalid max_remaining_steps_scale")?;
+        let value_mode = get_meta("value_mode", "");
         let model_name = get_meta("model_name", "exit44_soup");
         let rules_version = get_meta("rules_version", "");
 
@@ -346,34 +323,47 @@ impl SafetensorsMlp {
             || encoder != "C"
             || input_dim != FEATURE_DIM
             || num_actions != NUM_ACTIONS
-            || hidden_dim == 0
+            || hidden_dim < 2
             || num_blocks == 0
+            || value_mode != "decomposed"
+            || !step_penalty.is_finite()
+            || !(max_rem_scale > 0.0 && (max_rem_scale * 2.0) <= f64::from(f32::MAX))
         {
             bail!(
                 "unsupported model metadata: schema={schema:?}, encoder={encoder:?}, \
                  input_dim={input_dim}, hidden_dim={hidden_dim}, num_blocks={num_blocks}, \
-                 num_actions={num_actions}"
+                 num_actions={num_actions}, value_mode={value_mode:?}, \
+                 step_penalty={step_penalty}, max_remaining_steps_scale={max_rem_scale}"
             );
         }
 
-        let st = SafeTensors::deserialize(&bytes)
-            .context("failed to deserialize safetensors weights")?;
+        let st =
+            SafeTensors::deserialize(bytes).context("failed to deserialize safetensors weights")?;
 
-        let input_fc = LinearLayer::from_tensors(&st, "input_proj.0")?;
-        let input_norm = LayerNorm::from_tensors(&st, "input_proj.1")?;
+        // Each residual block has three weight/bias pairs. The projection, final norm
+        // and four two-layer heads contribute eleven more pairs.
+        if st.len() != num_blocks.saturating_mul(6).saturating_add(22) {
+            bail!(
+                "unexpected tensor count {} for {num_blocks} blocks",
+                st.len()
+            );
+        }
+        let half = hidden_dim / 2;
+        let input_fc = LinearLayer::from_tensors(&st, "input_proj.0", FEATURE_DIM, hidden_dim)?;
+        let input_norm = LayerNorm::from_tensors(&st, "input_proj.1", hidden_dim)?;
         let mut blocks = Vec::with_capacity(num_blocks);
         for i in 0..num_blocks {
-            blocks.push(ResMLPBlock::from_tensors(&st, i)?);
+            blocks.push(ResMLPBlock::from_tensors(&st, i, hidden_dim)?);
         }
-        let final_norm = LayerNorm::from_tensors(&st, "final_norm")?;
-        let policy_fc0 = LinearLayer::from_tensors(&st, "policy_head.0")?;
-        let policy_fc2 = LinearLayer::from_tensors(&st, "policy_head.2")?;
-        let value_fc0 = LinearLayer::from_tensors(&st, "value_head.0")?;
-        let value_fc2 = LinearLayer::from_tensors(&st, "value_head.2")?;
-        let aux_fc0 = LinearLayer::from_tensors(&st, "aux_head.0")?;
-        let aux_fc2 = LinearLayer::from_tensors(&st, "aux_head.2")?;
-        let rem_fc0 = LinearLayer::from_tensors(&st, "rem_steps_head.0")?;
-        let rem_fc2 = LinearLayer::from_tensors(&st, "rem_steps_head.2")?;
+        let final_norm = LayerNorm::from_tensors(&st, "final_norm", hidden_dim)?;
+        let policy_fc0 = LinearLayer::from_tensors(&st, "policy_head.0", hidden_dim, half)?;
+        let policy_fc2 = LinearLayer::from_tensors(&st, "policy_head.2", half, NUM_ACTIONS)?;
+        let value_fc0 = LinearLayer::from_tensors(&st, "value_head.0", hidden_dim, half)?;
+        let value_fc2 = LinearLayer::from_tensors(&st, "value_head.2", half, 1)?;
+        let aux_fc0 = LinearLayer::from_tensors(&st, "aux_head.0", hidden_dim, half)?;
+        let aux_fc2 = LinearLayer::from_tensors(&st, "aux_head.2", half, 2)?;
+        let rem_fc0 = LinearLayer::from_tensors(&st, "rem_steps_head.0", hidden_dim, half)?;
+        let rem_fc2 = LinearLayer::from_tensors(&st, "rem_steps_head.2", half, 1)?;
 
         let info = ModelInfo {
             model_name,
@@ -386,7 +376,7 @@ impl SafetensorsMlp {
             step_penalty,
             max_remaining_steps_scale: max_rem_scale,
             rules_version,
-            sha256: file_sha256,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
             source_path: path_ref.to_string_lossy().into_owned(),
             backend: "safetensors-rust-gemm".to_string(),
         };

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import yaml
 
+from craftzero.v4.evaluation import fingerprint
 from craftzero.v4.panels import ROOT, panel
 from craftzero.v4.sampling import MECHANISMS
 
@@ -220,6 +221,7 @@ def build_commands(cfg, g, champion, history, workers, *, lr_scale=1.0, mech_wei
 
     def _report_cmd(out_name, inputs, n_seeds):
         cmd = ["report", *inputs, "--out", out_name, "--models", *report_models, "--reference", champion, "--seeds", str(n_seeds), "--ids", *ids]
+        cmd.extend(["--validation-panel", panel_name])
         if v.get("evidence"):
             cmd.extend(["--frozen", str(v["evidence"])])
         return cmd
@@ -270,6 +272,35 @@ def _extract_model_metrics(summary, model_name, ids, seeds, panel_name="val_7x")
     return rows
 
 
+def _check_inputs(cfg, champion):
+    v = cfg["validation"]
+    teacher = ROOT / cfg["teacher"]
+    models = {champion, cfg["initial"]}
+    if v.get("baseline"):
+        models.add(v["baseline"])
+    paths = [ROOT / key / "best.pt" for key in sorted(models)]
+    paths.extend(teacher / f for f in ("coverage.json", "train-mix.npz", "dev-mix.npz"))
+    if v.get("evidence"):
+        paths.append(ROOT / v["evidence"] / "checks.json")
+    missing = [str(path) for path in paths if not path.is_file()]
+    for name in v["inputs"]:
+        if not any((ROOT / name).glob("*.json.gz")):
+            missing.append(str(ROOT / name / "*.json.gz"))
+    if missing:
+        raise FileNotFoundError("Missing cycle inputs: " + ", ".join(missing))
+    return {key: fingerprint(ROOT / key / "best.pt") for key in sorted(models)}
+
+
+def _validation_summary(cmd, checkpoints):
+    invoke(cmd, None, 0)
+    folder = ROOT / cmd[cmd.index("--out") + 1]
+    inputs = read(folder / "inputs.json")
+    result = folder / "summary.json"
+    if inputs["checkpoints"] != checkpoints or inputs["summary_sha256"] != fingerprint(result):
+        raise ValueError(f"Stale validation summary in {folder}")
+    return read(result)
+
+
 def run_cycle(cfg, g, args):
     state_path = ROOT / f"{cfg['prefix']}_state.json"
     state = (
@@ -283,6 +314,7 @@ def run_cycle(cfg, g, args):
         for step, cmd in plan.items():
             print(step, " ".join(cmd))
         return state
+    checkpoints = _check_inputs(cfg, state["champion"])
     t = time.perf_counter()
     stamp = ROOT / (name + "Raw") / "config.json"
     with ThreadPoolExecutor(1) as pool:
@@ -297,25 +329,26 @@ def run_cycle(cfg, g, args):
         invoke(plan["dataset"], None, 0)
     invoke(plan["mix"], None, 0)
     invoke(plan["train"], args.gpu_path, 0)
+    checkpoints[name] = fingerprint(ROOT / name / "best.pt")
     invoke(plan["arena"], None, 0)
     v = cfg["validation"]
     panel_name = str(v.get("panel", "val_7x"))
     two_stage = "arena_confirm" in plan
     cov = read(ROOT / (name + "Data") / "coverage.json")
     screen_record = None
+    summary = _validation_summary(plan["report"], checkpoints)
     if two_stage:
-        if not (ROOT / (name + "ScreenStats") / "summary.json").is_file():
-            invoke(plan["report"], None, 0)
-        ss = read(ROOT / (name + "ScreenStats") / "summary.json")
-        ch_s = _extract_model_metrics(ss, name, v["ids"], int(v["seeds"]), panel_name=panel_name)
-        cp_s = _extract_model_metrics(ss, state["champion"], v["ids"], int(v["seeds"]), panel_name=panel_name)
+        ch_s = _extract_model_metrics(
+            summary, name, v["ids"], int(v["seeds"]), panel_name=panel_name
+        )
+        cp_s = _extract_model_metrics(
+            summary, state["champion"], v["ids"], int(v["seeds"]), panel_name=panel_name
+        )
         screen_ok, screen_reason, screen_details = evaluate_screen(ch_s, cp_s, cfg.get("gating"))
         screen_record = dict(seeds=int(v["seeds"]), passed=screen_ok, reason=screen_reason, details=screen_details, challenger_metrics=ch_s)
         if screen_ok:
             invoke(plan["arena_confirm"], None, 0)
-            if not (ROOT / (name + "Stats") / "summary.json").is_file():
-                invoke(plan["report_confirm"], None, 0)
-            summary = read(ROOT / (name + "Stats") / "summary.json")
+            summary = _validation_summary(plan["report_confirm"], checkpoints)
             ch_m = _extract_model_metrics(summary, name, v["ids"], int(v["confirm_seeds"]), panel_name=panel_name)
             cp_m = _extract_model_metrics(summary, state["champion"], v["ids"], int(v["confirm_seeds"]), panel_name=panel_name)
             accepted, reason, details = evaluate_promotion(ch_m, cp_m, cfg.get("gating"))
@@ -323,13 +356,13 @@ def run_cycle(cfg, g, args):
         else:
             ch_m, accepted, reason, details, stage = ch_s, False, screen_reason, screen_details, "screen"
     else:
-        if not (ROOT / (name + "Stats") / "summary.json").is_file():
-            invoke(plan["report"], None, 0)
-        summary = read(ROOT / (name + "Stats") / "summary.json")
         ch_m = _extract_model_metrics(summary, name, v["ids"], int(v["seeds"]), panel_name=panel_name)
         cp_m = _extract_model_metrics(summary, state["champion"], v["ids"], int(v["seeds"]), panel_name=panel_name)
         accepted, reason, details = evaluate_promotion(ch_m, cp_m, cfg.get("gating"))
         stage = "single"
+    for key, digest in checkpoints.items():
+        if fingerprint(ROOT / key / "best.pt") != digest:
+            raise ValueError(f"Checkpoint changed during validation: {key}")
     state["history"].append(name + "Data")
     if cfg.get("selfplay", {}).get("adaptive_frontier", True):
         state["mech_weights"] = compute_frontier_weights(cov, floor=float(cfg.get("selfplay", {}).get("frontier_floor", 0.85)))
@@ -342,7 +375,7 @@ def run_cycle(cfg, g, args):
         state["reject_streak"] += 1
         state["lr_scale"] = max(0.25, state["lr_scale"] * float(gate_cfg.get("reject_lr_decay", 0.6)))
     record = dict(
-        generation=g, challenger=name, parent=plan["train"][3], stage=stage,
+        generation=g, challenger=name, parent=plan["train"][3], stage=stage, checkpoints=checkpoints,
         accepted=accepted, reason=reason, details=details, challenger_metrics=ch_m,
         champion_after=state["champion"], reject_streak=state["reject_streak"],
         seconds=time.perf_counter() - t,
