@@ -1,6 +1,8 @@
 use super::*;
-use craftzero_core::{FEATURE_DIM, NUM_ACTIONS};
+use crate::protocol::{ObservedActionInput, resolve_observed_action};
+use craftzero_core::{Action, FEATURE_DIM, NUM_ACTIONS};
 use craftzero_nn::{BatchOutput, ModelInfo};
+use std::io::{Read, Write};
 
 struct TestBackend(ModelInfo);
 
@@ -68,6 +70,7 @@ fn app_state() -> Arc<AppState> {
         },
         catalog: Arc::new(catalog),
         logger: JsonlLogger::new(None),
+        overlay_dir: None,
     })
 }
 
@@ -99,7 +102,7 @@ async fn step_limit_returns_terminal_and_preserves_service() {
     let app = app_state();
     let mut req = request();
     req.state.step = 79;
-    assert!(advise(&app, &req).await["action"].is_string());
+    assert!(advise(&app, &req).await["action"].is_u64());
     for (step, source) in [(80, "preview"), (81, "live")] {
         req.state.step = step;
         req.state_source = Some(source.into());
@@ -117,7 +120,7 @@ async fn step_limit_returns_terminal_and_preserves_service() {
     assert_eq!(completed["can_finish"], true);
     let mut next = request();
     next.state.step = 0;
-    assert!(advise(&app, &next).await["action"].is_string());
+    assert!(advise(&app, &next).await["action"].is_u64());
 }
 
 #[tokio::test]
@@ -134,7 +137,7 @@ async fn invalid_action_inputs_are_rejected_before_search() {
     let mut valid = request();
     valid.state.cp = 0;
     let body = advise(&app, &valid).await;
-    assert!(body["action"].is_string());
+    assert!(body["action"].is_u64());
     assert_eq!(body["meta"]["cache_hit"], false);
 }
 
@@ -203,7 +206,217 @@ async fn poisoned_engine_reports_unavailable_then_rebuilds_on_advice() {
         StatusCode::SERVICE_UNAVAILABLE
     );
     let body = advise(&app, &req).await;
-    assert!(body["action"].is_string());
+    assert!(body["action"].is_u64());
     assert_eq!(body["meta"]["cache_hit"], false);
     assert_eq!(health().await.into_response().status(), StatusCode::OK);
+}
+
+async fn send_http(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> (u16, String, String) {
+    let req = match body {
+        Some(b) => format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+            b.len()
+        ),
+        None => format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        let (head, body_part) = text.split_once("\r\n\r\n").unwrap();
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, head.to_lowercase(), body_part.to_string())
+    })
+    .await
+    .unwrap()
+}
+
+#[test]
+fn resolve_observed_action_accepts_id_and_name() {
+    assert_eq!(
+        resolve_observed_action(Some(&ObservedActionInput::Id(18))),
+        Some(Action::MuscleMemory)
+    );
+    assert_eq!(
+        resolve_observed_action(Some(&ObservedActionInput::Id(37))),
+        Some(Action::MaterialMiracle)
+    );
+    assert_eq!(
+        resolve_observed_action(Some(&ObservedActionInput::Id(38))),
+        None
+    );
+    assert_eq!(
+        resolve_observed_action(Some(&ObservedActionInput::Name("WasteNot2".to_string()))),
+        Some(Action::WasteNot2)
+    );
+}
+
+#[test]
+fn recipe_lookup_normalizes_job_id_and_validates_filters() {
+    let catalog = RaphaelCatalog::load_embedded().expect("embedded catalog");
+    assert!(
+        lookup_recipes(
+            &catalog,
+            &RecipeLookupQuery {
+                recipe_id: None,
+                item_id: None,
+                job_id: None,
+                durability: None,
+                progress: None,
+                quality: None,
+                level: None,
+                limit: None,
+            }
+        )
+        .is_err()
+    );
+
+    let by_id = lookup_recipes(
+        &catalog,
+        &RecipeLookupQuery {
+            recipe_id: Some(33753),
+            item_id: None,
+            job_id: None,
+            durability: None,
+            progress: None,
+            quality: None,
+            level: Some(100),
+            limit: Some(5),
+        },
+    )
+    .unwrap();
+    assert_eq!(by_id.total, 1);
+    let r = &by_id.matches[0];
+    assert_eq!(r.job_id, 0);
+    assert_eq!(r.class_job_id, 8);
+
+    let by_class_job = lookup_recipes(
+        &catalog,
+        &RecipeLookupQuery {
+            recipe_id: None,
+            item_id: Some(r.item_id),
+            job_id: Some(8),
+            durability: Some(r.durability),
+            progress: Some(r.progress),
+            quality: Some(r.quality),
+            level: Some(100),
+            limit: Some(5),
+        },
+    )
+    .unwrap();
+    assert!(by_class_job.matches.iter().any(|m| m.recipe_id == 33753));
+}
+
+#[tokio::test]
+async fn http_endpoints_overlay_cors_lookup_and_numeric_actions() {
+    let state = app_state();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state)).await;
+    });
+
+    // OPTIONS preflight returns 204 with CORS headers.
+    let (st, head, _) = send_http(addr, "OPTIONS", "/advise", None).await;
+    assert_eq!(st, 204);
+    assert!(head.contains("access-control-allow-origin: *"));
+
+    // Overlay assets return 200 with expected content types.
+    for (path, expected_ct) in [
+        ("/overlay", "text/html"),
+        ("/overlay/index.html", "text/html"),
+        ("/overlay/style.css", "text/css"),
+        ("/overlay/actions.js", "application/javascript"),
+        ("/overlay/overlay_bridge.js", "application/javascript"),
+        ("/overlay/app.js", "application/javascript"),
+    ] {
+        let (st, head, body) = send_http(addr, "GET", path, None).await;
+        assert_eq!(st, 200, "path={path}");
+        assert!(head.contains(expected_ct), "path={path} head={head}");
+        assert!(head.contains("access-control-allow-origin: *"));
+        assert!(!body.is_empty(), "path={path}");
+    }
+
+    // /recipes/lookup rejects empty filter and matches valid query.
+    let (st, _, _) = send_http(addr, "GET", "/recipes/lookup", None).await;
+    assert_eq!(st, 422);
+    let (st, _, body) = send_http(addr, "GET", "/recipes/lookup?recipe_id=33753", None).await;
+    assert_eq!(st, 200);
+    let lookup_val: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(lookup_val["matches"][0]["class_job_id"], 8);
+
+    // /advise returns numeric action IDs and validates observed_action bounds.
+    let req_json = json!({
+        "schema_version": 4,
+        "observed_action": 31,
+        "sims": 8,
+        "recipe": {
+            "is_expert": true,
+            "durability": 70,
+            "quality": 12000,
+            "progress": 5000,
+            "quality_modifier": 100,
+            "quality_divider": 180,
+            "progress_modifier": 100,
+            "progress_divider": 170
+        },
+        "stats": {
+            "craftsmanship": 5000,
+            "control": 4900,
+            "cp": 600,
+            "level": 100,
+            "manipulation": true,
+            "specialist": false
+        },
+        "state": {
+            "step": 0,
+            "progress": 0,
+            "quality": 0,
+            "durability": 70,
+            "cp": 600,
+            "condition": 0
+        }
+    });
+    let (st, head, body) = send_http(addr, "POST", "/advise", Some(&req_json.to_string())).await;
+    assert_eq!(st, 200, "body={body}");
+    assert!(head.contains("access-control-allow-origin: *"));
+    let val: Value = serde_json::from_str(&body).unwrap();
+    let action_id = val["action"].as_u64().expect("action must be numeric u8");
+    assert!(action_id < NUM_ACTIONS as u64);
+    if let Some(cands) = val["candidates"].as_array() {
+        for c in cands {
+            assert!(c["action"].is_u64(), "candidate action must be numeric");
+        }
+    }
+
+    // String observed_action still accepted for backward compatibility.
+    let mut req_str = req_json.clone();
+    req_str["observed_action"] = json!("Observe");
+    let (st, _, _) = send_http(addr, "POST", "/advise", Some(&req_str.to_string())).await;
+    assert_eq!(st, 200);
+
+    // Out-of-range numeric observed_action returns 422.
+    let mut req_bad = req_json;
+    req_bad["observed_action"] = json!(99);
+    let (st, _, _) = send_http(addr, "POST", "/advise", Some(&req_bad.to_string())).await;
+    assert_eq!(st, 422);
+
+    server_task.abort();
 }

@@ -70,7 +70,7 @@ def test_advise_separates_quality_targets_and_specialist_settings(monkeypatch, t
     ]
     req.state = serve.StatePayload(step=12, progress=4800, quality=7500)
     response = advise(req)
-    assert response.action == "BasicSynthesis"
+    assert response.action == int(Action.BASIC_SYNTHESIS)
     assert response.sims == 0
     assert response.sims_executed == 0
     with TestClient(app, raise_server_exceptions=False) as client:
@@ -174,6 +174,9 @@ def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
     assert cli_parser.parse_args(["serve"]).sims == 192
     assert serve._resolve_action_name("WasteNot2") == Action.WASTE_NOT_2
     assert serve._resolve_action_name("WasteNotII") == Action.WASTE_NOT_2
+    assert serve._resolve_action_name(int(Action.WASTE_NOT_2)) == Action.WASTE_NOT_2
+    assert serve._resolve_action_name(99) is None
+    assert serve._resolve_action_name(True) is None
 
     ckpt = _tiny_ckpt(tmp_path, "v4_reuse.pt")
     spec = catalog().to_recipe_spec(37391)
@@ -181,7 +184,7 @@ def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
     ctx = SimContext.create(spec, CrafterStats(**stats_dict), starting_quality=2410, target_quality=16870)
     s0 = SimState.initial(ctx)
 
-    def _payload(st: SimState, *, state_source: str, observed_action: str | None = None):
+    def _payload(st: SimState, *, state_source: str, observed_action: int | str | None = None):
         return {
             "schema_version": 4,
             "craft_id": "live-1",
@@ -208,8 +211,12 @@ def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
     with TestClient(app) as client:
         r0 = client.post("/advise", json=_payload(s0, state_source="readback"))
         assert r0.status_code == 200
-        assert r0.json()["sims_executed"] == r0.json()["sims"] == 16
-        a0 = serve._resolve_action_name(r0.json()["action"])
+        r0_body = r0.json()
+        assert r0_body["sims_executed"] == r0_body["sims"] == 16
+        assert isinstance(r0_body["action"], int)
+        assert 0 <= r0_body["action"] < len(Action)
+        assert all(isinstance(c["action"], int) for c in r0_body["candidates"])
+        a0 = serve._resolve_action_name(r0_body["action"])
         assert a0 is not None
 
         s_preview = apply_observed_transition(s0, ctx, Action.OBSERVE, True, Condition.NORMAL)
@@ -227,7 +234,7 @@ def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
         assert r2.status_code == 200
         assert r2.json()["meta"]["decision_source"] == "mpc_handoff"
         assert r2.json()["sims_executed"] == 0
-        assert r2.json()["action"] == "Observe"
+        assert r2.json()["action"] == int(Action.OBSERVE)
 
         forced = SimState(
             step=30,

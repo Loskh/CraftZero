@@ -1,10 +1,12 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::{
     Json, Router,
-    extract::State,
-    http::StatusCode,
+    extract::{Query, Request, State},
+    http::{HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -18,10 +20,11 @@ use craftzero_search::InferenceEngine;
 use serde_json::{Value, json};
 
 use crate::logger::JsonlLogger;
+use crate::overlay;
 use crate::protocol::{
     AdviseRequest, AdviseResponse, CandidateInfoResp, HeadValuesResp, HealthModelInfo,
-    HealthResponse, HealthServerInfo, ServeMetaResp, is_preview_source, resolve_action_name,
-    round_probs_map,
+    HealthResponse, HealthServerInfo, RecipeLookupItem, RecipeLookupQuery, RecipeLookupResponse,
+    ServeMetaResp, is_preview_source, resolve_observed_action, round_probs_map,
 };
 
 #[cfg(test)]
@@ -34,13 +37,154 @@ pub struct AppState {
     pub logger: JsonlLogger,
     pub health_model: HealthModelInfo,
     pub health_server: HealthServerInfo,
+    pub overlay_dir: Option<PathBuf>,
+}
+
+fn attach_cors_headers(headers: &mut axum::http::HeaderMap) {
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Content-Type"),
+    );
+}
+
+async fn cors_middleware(req: Request, next: Next) -> Response {
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_cors_headers(resp.headers_mut());
+        return resp;
+    }
+    let mut resp = next.run(req).await;
+    attach_cors_headers(resp.headers_mut());
+    resp
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/advise", post(advise_handler))
+        .route("/recipes/lookup", get(recipe_lookup_handler))
+        .route("/overlay", get(overlay::index_handler))
+        .route("/overlay/", get(overlay::index_handler))
+        .route("/overlay/index.html", get(overlay::index_handler))
+        .route("/overlay/style.css", get(overlay::style_handler))
+        .route("/overlay/actions.js", get(overlay::actions_handler))
+        .route("/overlay/overlay_bridge.js", get(overlay::bridge_handler))
+        .route("/overlay/app.js", get(overlay::app_handler))
+        .layer(middleware::from_fn(cors_middleware))
         .with_state(state)
+}
+
+pub(crate) fn lookup_recipes(
+    catalog: &RaphaelCatalog,
+    q: &RecipeLookupQuery,
+) -> Result<RecipeLookupResponse, String> {
+    if q.recipe_id.is_none()
+        && q.item_id.is_none()
+        && q.job_id.is_none()
+        && q.durability.is_none()
+        && q.progress.is_none()
+        && q.quality.is_none()
+    {
+        return Err("at least one lookup filter is required".to_string());
+    }
+
+    let level = q.level.unwrap_or(100);
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let norm_job = q
+        .job_id
+        .map(|j| if (8..=15).contains(&j) { j - 8 } else { j });
+
+    let mut matches = Vec::new();
+    let mut push_if_match = |entry: &craftzero_core::CatalogRecipe| {
+        if let Some(iid) = q.item_id
+            && entry.item_id != iid
+        {
+            return;
+        }
+        if let Some(jid) = norm_job
+            && entry.job_id != jid
+        {
+            return;
+        }
+        let Some(spec) = catalog.to_recipe_spec(entry.recipe_id, level) else {
+            return;
+        };
+        if let Some(dur) = q.durability
+            && spec.durability != dur
+        {
+            return;
+        }
+        if let Some(prog) = q.progress
+            && spec.progress != prog
+        {
+            return;
+        }
+        if let Some(qual) = q.quality
+            && spec.quality != qual
+        {
+            return;
+        }
+        matches.push(RecipeLookupItem {
+            recipe_id: entry.recipe_id,
+            job_id: entry.job_id,
+            class_job_id: entry.job_id + 8,
+            item_id: entry.item_id,
+            is_expert: entry.is_expert,
+            is_cosmic: entry.is_cosmic,
+            job_level: spec.job_level,
+            rlvl: spec.rlvl,
+            conditions_flag: spec.conditions_flag,
+            durability: spec.durability,
+            progress: spec.progress,
+            quality: spec.quality,
+            progress_divider: spec.progress_divider,
+            progress_modifier: spec.progress_modifier,
+            quality_divider: spec.quality_divider,
+            quality_modifier: spec.quality_modifier,
+            stellar_steady_hand_charges: entry.stellar_steady_hand_charges,
+        });
+    };
+
+    if let Some(rid) = q.recipe_id {
+        if let Some(entry) = catalog.recipes.get(&rid) {
+            push_if_match(entry);
+        }
+    } else {
+        for entry in catalog.recipes.values() {
+            push_if_match(entry);
+        }
+    }
+
+    matches.sort_unstable_by(|a, b| {
+        b.rlvl
+            .cmp(&a.rlvl)
+            .then_with(|| b.recipe_id.cmp(&a.recipe_id))
+    });
+    let total = matches.len();
+    matches.truncate(limit);
+    Ok(RecipeLookupResponse { matches, total })
+}
+
+async fn recipe_lookup_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RecipeLookupQuery>,
+) -> Response {
+    match lookup_recipes(&state.catalog, &query) {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(msg) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "detail": msg })),
+        )
+            .into_response(),
+    }
 }
 
 async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -118,7 +262,7 @@ async fn advise_handler(
     );
     let sim_state = req.state.to_sim_state();
     let is_preview = is_preview_source(req.state_source.as_deref());
-    let obs_act = resolve_action_name(req.observed_action.as_deref());
+    let obs_act = resolve_observed_action(req.observed_action.as_ref());
     let req_for_log: Option<Value> = state
         .logger
         .enabled()
@@ -184,9 +328,8 @@ async fn advise_handler(
     };
 
     let model_info = state.backend.model_info();
-    let action_name = out.action.map(|a| a.name().to_string());
     let resp = AdviseResponse {
-        action: action_name.clone(),
+        action: out.action.map(|a| a as u8),
         terminal: out.terminal,
         elapsed_ms: out.elapsed_ms,
         can_finish: out.can_finish,
@@ -207,7 +350,7 @@ async fn advise_handler(
             .candidates
             .into_iter()
             .map(|c| CandidateInfoResp {
-                action: c.action.name().to_string(),
+                action: c.action as u8,
                 prob: c.prob,
                 prior: c.prior,
                 q_value: c.q_value,

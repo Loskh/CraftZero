@@ -1,0 +1,329 @@
+:root {
+  --cz-bg: rgba(18, 22, 30, 0.86);
+  --cz-border: rgba(255, 255, 255, 0.14);
+  --cz-border-icon: rgba(235, 207, 138, 0.55);
+  --cz-text: #f3f5f8;
+  --cz-muted: #9aa6b8;
+  --cz-accent: #e5be67;
+  --cz-ok: #5dd39e;
+  --cz-warn: #f0b45a;
+  --cz-err: #ef6b73;
+  --cz-font: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--cz-text);
+  font-family: var(--cz-font);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.locked .cz-resize-handle {
+  display: none;
+}
+
+.cz-card {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 248px;
+  max-width: 340px;
+  margin: 2px;
+  padding: 10px 12px 9px;
+  background: var(--cz-bg);
+  border: 1px solid var(--cz-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(8px);
+}
+
+.cz-gear {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--cz-muted);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.35;
+  cursor: pointer;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.cz-card:hover .cz-gear,
+.cz-gear:focus-visible,
+.cz-gear.active {
+  opacity: 0.9;
+}
+
+.cz-gear:hover,
+.cz-gear.active {
+  color: var(--cz-text);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.cz-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 16px;
+  min-height: 52px;
+}
+
+.cz-icon-box {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  border-radius: 7px;
+  border: 1px solid var(--cz-border-icon);
+  background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.14), rgba(0, 0, 0, 0.55));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 6px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cz-icon-box.idle {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.cz-icon-box.done {
+  border-color: rgba(93, 211, 158, 0.65);
+}
+
+.cz-icon {
+  width: 100%;
+  height: 100%;
+  display: none;
+  object-fit: cover;
+}
+
+.cz-icon.visible {
+  display: block;
+}
+
+.cz-icon-fallback {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--cz-accent);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+.cz-icon-box.has-image .cz-icon-fallback {
+  display: none;
+}
+
+.cz-skill-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--cz-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.cz-skill-name.idle {
+  color: var(--cz-muted);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.cz-skill-name.done {
+  color: var(--cz-ok);
+}
+
+.cz-skill-name.error {
+  color: var(--cz-err);
+  font-size: 15px;
+}
+
+.cz-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cz-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #cfd6e2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cz-check:hover {
+  color: var(--cz-text);
+}
+
+.cz-check input[type="checkbox"] {
+  margin: 0;
+  width: 12px;
+  height: 12px;
+  accent-color: var(--cz-accent);
+  cursor: pointer;
+}
+
+.cz-drawer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cz-drawer.hidden {
+  display: none;
+}
+
+.cz-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cz-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--cz-muted);
+}
+
+.cz-badge.ok {
+  background: rgba(93, 211, 158, 0.15);
+  color: var(--cz-ok);
+}
+
+.cz-badge.warn {
+  background: rgba(240, 180, 90, 0.15);
+  color: var(--cz-warn);
+}
+
+.cz-badge.err {
+  background: rgba(239, 107, 115, 0.16);
+  color: var(--cz-err);
+}
+
+.cz-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cz-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--cz-muted);
+}
+
+.cz-field-wide {
+  grid-column: 1 / -1;
+}
+
+.cz-field input {
+  width: 100%;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--cz-text);
+  font-size: 11px;
+  outline: none;
+}
+
+.cz-field input:focus {
+  border-color: rgba(229, 190, 103, 0.65);
+}
+
+.cz-inline-checks {
+  display: flex;
+  gap: 12px;
+}
+
+.cz-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.cz-btn {
+  flex: 1;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--cz-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cz-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.cz-debug-summary {
+  padding: 5px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #c7d0dd;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cz-raw-details summary {
+  cursor: pointer;
+  color: var(--cz-muted);
+  font-size: 10px;
+}
+
+.cz-debug-raw {
+  margin: 4px 0 0;
+  padding: 5px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.42);
+  color: #a8c7fa;
+  font-family: Consolas, "Cascadia Code", monospace;
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

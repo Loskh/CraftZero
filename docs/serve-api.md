@@ -17,6 +17,9 @@
 | `--no-cache` | `false` | Disable persistent solver disk cache |
 | `--log-dir` | `logs/serve` | Directory for daily JSONL advice logs |
 | `--no-log` | `false` | Disable JSONL logging |
+| `--overlay-dir` | auto-detect / embedded | Optional directory override for `/overlay` static assets (checks `<exe_dir>/overlay`, then `./overlay`, else embedded) |
+
+All HTTP endpoints include permissive CORS headers (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type`) and handle `OPTIONS` preflight with `204 No Content`.
 
 ---
 
@@ -130,13 +133,14 @@ Computes the recommended next crafting action for a given recipe, crafter stats,
 
 #### Action Name Aliases & Preview Sources
 
-- `observed_action` accepts both canonical action names and aliases `WasteNot2` and `MasterMend` (case/underscore/space insensitive).
+- `observed_action` accepts CraftZero numeric action IDs (`0..=37`), canonical action names, and aliases `WasteNot2` and `MasterMend` (case/underscore/space insensitive).
 - `state_source` values `"editor"`, `"recipe_note"`, `"rollout"`, `"preview"`, and `"simulation"` are isolated from the live craft session state.
 
 ### Validation Rules (`422 Unprocessable Entity`)
 
 - Malformed JSON or missing required fields (`recipe`, `stats`, `state`).
 - `schema_version` must be `1` or `4` (when provided).
+- `observed_action` (when numeric) must be in `0..=37`.
 - `material_miracle_available: true` requires `schema_version: 4`.
 - `material_miracle_remaining_seconds` must be finite and within `[0, 45]`.
 - `material_miracle_available: true` and `material_miracle_remaining_seconds > 0` cannot both be set.
@@ -150,9 +154,11 @@ Computes the recommended next crafting action for a given recipe, crafter stats,
 
 Completed crafts, depleted durability, and `state.step >= 80` return `terminal: true`, `action: null`, and `sims: 0`. For terminal states, `can_finish` indicates whether progress reached the recipe requirement.
 
+`action` and `candidates[*].action` return the job-independent CraftZero action enum ID (`0..=37`, or `null` when `terminal` is `true`).
+
 ```json
 {
-  "action": "MuscleMemory",
+  "action": 18,
   "terminal": false,
   "elapsed_ms": 31.6,
   "can_finish": true,
@@ -171,7 +177,7 @@ Completed crafts, depleted durability, and `state.step >= 80` return `terminal: 
   },
   "candidates": [
     {
-      "action": "MuscleMemory",
+      "action": 18,
       "prob": 0.94,
       "prior": 0.81,
       "q_value": 0.85,
@@ -203,3 +209,88 @@ Completed crafts, depleted durability, and `state.step >= 80` return `terminal: 
 `sims` is the budget for this search, or zero when the server skips search.
 `sims_executed` counts new simulations only. A single legal action needs zero
 simulations. Candidate `visits` can include earlier turns.
+
+### Action ID Reference (`0..=37`)
+
+| ID | Canonical Name | CN Name | ID | Canonical Name | CN Name |
+| --- | --- | --- | --- | --- | --- |
+| `0` | `BasicSynthesis` | 制作 | `19` | `Reflect` | 闲静 |
+| `1` | `CarefulSynthesis` | 模范制作 | `20` | `MastersMend` | 精修 |
+| `2` | `RapidSynthesis` | 高速制作 | `21` | `ImmaculateMend` | 巧夺天工 |
+| `3` | `Groundwork` | 坯料制作 | `22` | `Manipulation` | 掌握 |
+| `4` | `PrudentSynthesis` | 俭约制作 | `23` | `TricksOfTheTrade` | 秘诀 |
+| `5` | `IntensiveSynthesis` | 集中制作 | `24` | `WasteNot` | 俭约 |
+| `6` | `BasicTouch` | 加工 | `25` | `WasteNotII` | 长期俭约 |
+| `7` | `StandardTouch` | 中级加工 | `26` | `Veneration` | 崇敬 |
+| `8` | `AdvancedTouch` | 上级加工 | `27` | `Innovation` | 改革 |
+| `9` | `HastyTouch` | 仓促 | `28` | `GreatStrides` | 阔步 |
+| `10` | `DaringTouch` | 冒进 | `29` | `FinalAppraisal` | 最终确认 |
+| `11` | `ByregotsBlessing` | 比尔格的祝福 | `30` | `TrainedPerfection` | 工匠的绝技 |
+| `12` | `PreciseTouch` | 集中加工 | `31` | `Observe` | 观察 |
+| `13` | `PrudentTouch` | 俭约加工 | `32` | `HeartAndSoul` | 专心致志 |
+| `14` | `PreparatoryTouch` | 坯料加工 | `33` | `CarefulObservation` | 设计变动 |
+| `15` | `TrainedFinesse` | 工匠的神技 | `34` | `QuickInnovation` | 快速改革 |
+| `16` | `RefinedTouch` | 精炼加工 | `35` | `StellarSteadyHand` | 宇宙稳手 |
+| `17` | `DelicateSynthesis` | 精密制作 | `36` | `TrainedEye` | 工匠的神速技巧 |
+| `18` | `MuscleMemory` | 坚信 | `37` | `MaterialMiracle` | 奇迹之材 |
+
+---
+
+## `GET /recipes/lookup`
+
+Searches the embedded/loaded `RaphaelCatalog` and returns full `RecipePayload`-compatible parameters.
+
+Query parameters (at least one filter is required):
+
+| Param | Description |
+| --- | --- |
+| `recipe_id` | Exact recipe ID |
+| `item_id` | Target item ID |
+| `job_id` | Crafter job ID: accepts either catalog index `0..=7` or FFXIV `ClassJob` ID `8..=15` (auto-normalized) |
+| `durability` | Recipe durability at `level` |
+| `progress` | Recipe max progress at `level` |
+| `quality` | Recipe max quality at `level` |
+| `level` | Crafter level for level-adjusted recipes (default `100`) |
+| `limit` | Maximum matches returned (`1..=100`, default `20`) |
+
+Example response (`200 OK`):
+
+```json
+{
+  "matches": [
+    {
+      "recipe_id": 36208,
+      "job_id": 0,
+      "class_job_id": 8,
+      "item_id": 44000,
+      "is_expert": true,
+      "is_cosmic": false,
+      "job_level": 100,
+      "rlvl": 740,
+      "conditions_flag": 15,
+      "durability": 70,
+      "progress": 6600,
+      "quality": 18000,
+      "progress_divider": 270,
+      "progress_modifier": 100,
+      "quality_divider": 165,
+      "quality_modifier": 100,
+      "stellar_steady_hand_charges": 0
+    }
+  ],
+  "total": 1
+}
+```
+
+---
+
+## `GET /overlay`
+
+Serves the zero-build ACT OverlayPlugin web overlay (`overlay/`), embedded directly in `craftzero-serve` (with optional disk override via `--overlay-dir`, `<exe_dir>/overlay`, or `./overlay`).
+
+ACT OverlayPlugin setup:
+1. Start `craftzero-serve`.
+2. In ACT -> **OverlayPlugin** -> **New** -> Type: `Custom` / Preset: `MiniParse`.
+3. Set the URL to `http://127.0.0.1:8765/overlay`.
+4. By default the overlay displays only the recommended action icon (loaded via `xivapi-v2.xivcdn.com` with fallbacks to `v2.xivapi.com` and `cafemaker.wakingsands.com`), Chinese action name, and three toggle checkboxes: **专家技能** (`specialist`), **宇宙稳手** (`stellar_steady_hand`), and **奇迹之材** (`material_miracle`).
+5. Hover the top-right corner and click `⚙` to configure player stats (craftsmanship/control/Manipulation/Splendorous), run `Synthesis` addon probes, or trigger a preview test call.

@@ -187,6 +187,13 @@ impl StatePayload {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ObservedActionInput {
+    Id(u8),
+    Name(String),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AdviseRequest {
     #[serde(default)]
     pub schema_version: Option<i32>,
@@ -197,7 +204,7 @@ pub struct AdviseRequest {
     #[serde(default)]
     pub action_count: Option<i32>,
     #[serde(default)]
-    pub observed_action: Option<String>,
+    pub observed_action: Option<ObservedActionInput>,
     #[serde(default)]
     pub observed_at: Option<String>,
     #[serde(default)]
@@ -239,6 +246,11 @@ impl AdviseRequest {
             && self.state.material_miracle_remaining_seconds > 0.0
         {
             return Err("An active Material Miracle cannot be activated again".to_string());
+        }
+        if let Some(ObservedActionInput::Id(id)) = &self.observed_action
+            && Action::from_u8(*id).is_none()
+        {
+            return Err(format!("observed_action id must be in 0..38, got {id}"));
         }
         if Condition::from_u8(self.state.condition).is_none() {
             return Err(format!("invalid condition: {}", self.state.condition));
@@ -283,7 +295,7 @@ pub struct HeadValuesResp {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CandidateInfoResp {
-    pub action: String,
+    pub action: u8,
     pub prob: f32,
     pub prior: f32,
     pub q_value: f64,
@@ -313,7 +325,7 @@ pub struct ServeMetaResp {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AdviseResponse {
-    pub action: Option<String>,
+    pub action: Option<u8>,
     pub terminal: bool,
     pub elapsed_ms: f64,
     pub can_finish: bool,
@@ -363,6 +375,60 @@ pub fn is_preview_source(source: Option<&str>) -> bool {
         source,
         Some("editor" | "recipe_note" | "rollout" | "preview" | "simulation")
     )
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RecipeLookupQuery {
+    #[serde(default)]
+    pub recipe_id: Option<u32>,
+    #[serde(default)]
+    pub item_id: Option<u32>,
+    #[serde(default)]
+    pub job_id: Option<u32>,
+    #[serde(default)]
+    pub durability: Option<i32>,
+    #[serde(default)]
+    pub progress: Option<i32>,
+    #[serde(default)]
+    pub quality: Option<i32>,
+    #[serde(default)]
+    pub level: Option<u8>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecipeLookupItem {
+    pub recipe_id: u32,
+    pub job_id: u32,
+    pub class_job_id: u32,
+    pub item_id: u32,
+    pub is_expert: bool,
+    pub is_cosmic: bool,
+    pub job_level: u8,
+    pub rlvl: i32,
+    pub conditions_flag: u32,
+    pub durability: i32,
+    pub progress: i32,
+    pub quality: i32,
+    pub progress_divider: i32,
+    pub progress_modifier: i32,
+    pub quality_divider: i32,
+    pub quality_modifier: i32,
+    pub stellar_steady_hand_charges: u8,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecipeLookupResponse {
+    pub matches: Vec<RecipeLookupItem>,
+    pub total: usize,
+}
+
+pub fn resolve_observed_action(obs: Option<&ObservedActionInput>) -> Option<Action> {
+    match obs? {
+        ObservedActionInput::Id(id) => Action::from_u8(*id),
+        ObservedActionInput::Name(name) => resolve_action_name(Some(name)),
+    }
 }
 
 pub fn resolve_action_name(name: Option<&str>) -> Option<Action> {

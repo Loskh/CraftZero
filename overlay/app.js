@@ -1,0 +1,1009 @@
+/* CraftZero minimal ACT OverlayPlugin client. */
+(function () {
+  "use strict";
+
+  const Data = window.CraftZeroData;
+  const Bridge = window.OverlayBridge;
+
+  const STORAGE_KEY = "craftzero_overlay_settings_v1";
+  const ITEM_ID_CACHE_KEY = "craftzero_item_id_cache_v1";
+
+  const DEFAULT_SETTINGS = {
+    serverUrl: inferDefaultServerUrl(),
+    pollMs: 250,
+    sims: 512,
+    useSpecialist: false,
+    useStellarSteadyHand: false,
+    useMaterialMiracle: false,
+    defaultStellarCharges: 1,
+    manualRecipeId: "",
+    profiles: {},
+    defaultProfile: {
+      craftsmanship: 5400,
+      control: 4900,
+      manipulation: true,
+      splendorous_buff: false,
+    },
+  };
+
+  function inferDefaultServerUrl() {
+    try {
+      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+        return window.location.origin;
+      }
+    } catch {
+      // Ignore.
+    }
+    return "http://127.0.0.1:8765";
+  }
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return cloneDefaults();
+      const parsed = JSON.parse(raw);
+      return Object.assign(cloneDefaults(), parsed, {
+        profiles: parsed.profiles || {},
+        defaultProfile: Object.assign({}, DEFAULT_SETTINGS.defaultProfile, parsed.defaultProfile || {}),
+      });
+    } catch {
+      return cloneDefaults();
+    }
+  }
+
+  function cloneDefaults() {
+    return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }
+
+  function loadItemCache() {
+    try {
+      return JSON.parse(localStorage.getItem(ITEM_ID_CACHE_KEY) || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  function saveItemCache() {
+    try {
+      localStorage.setItem(ITEM_ID_CACHE_KEY, JSON.stringify(itemIdCache));
+    } catch {
+      // Ignore.
+    }
+  }
+
+  const settings = loadSettings();
+  const itemIdCache = loadItemCache();
+
+  function getProfile(jobId) {
+    const key = String(jobId);
+    if (settings.profiles[key]) {
+      return Object.assign({}, DEFAULT_SETTINGS.defaultProfile, settings.profiles[key]);
+    }
+    return Object.assign({}, DEFAULT_SETTINGS.defaultProfile, settings.defaultProfile);
+  }
+
+  function setProfileField(jobId, field, value) {
+    const key = String(jobId);
+    if (!settings.profiles[key]) {
+      settings.profiles[key] = Object.assign({}, settings.defaultProfile);
+    }
+    settings.profiles[key][field] = value;
+    settings.defaultProfile[field] = value;
+    saveSettings();
+  }
+
+  // Crafting session state tracked from ACT logs + Synthesis addon.
+  function createEmptySession() {
+    return {
+      craftId: `cz-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      active: false,
+      recipeKey: "",
+      matchedRecipe: null,
+      lastObservedAction: null,
+      combo: 0,
+      trainedPerfectionUsed: false,
+      heartAndSoulUsed: false,
+      quickInnovationUsed: false,
+      carefulObsUsed: 0,
+      stellarSteadyHandUsed: 0,
+      materialMiracleUsed: false,
+      miracleActivatedAtMs: 0,
+      miracleRemainingFromLog: 0,
+      miracleLogTimestampMs: 0,
+      logBuffs: {},
+      lastFingerprint: "",
+    };
+  }
+
+  let session = createEmptySession();
+  let primaryPlayer = { id: 0, name: "" };
+  let currentJobId = 8; // Default CRP until ACT reports player job.
+  let currentLevel = 100;
+  let currentMaxCp = 640;
+  let serverOnline = false;
+  let pollTimer = null;
+  let pollingBusy = false;
+  let adviseAbort = null;
+  let recipeLookupAbort = null;
+  let iconLoadToken = 0;
+
+  // Regexes aligned with cactbot resources/translations.ts (CN / EN / JA / TC).
+  const CRAFT_START_RE = /(?:开始制作“|练习制作|You begin synthesizing |You begin trial synthesis of |の製作を開始した。|の製作練習を開始した。|開始製作“|練習製作)/;
+  const CRAFT_END_RE = /(?:制作成功|制作失败|取消了制作|练习制作.*?(?:成功|失败|取消)|You synthesize |You fail to synthesize |You cancel the synthesis|製作に成功した|製作に失敗した|製作を中止した|製作練習に(?:成功|失敗)|製作成功|製作失敗|取消了製作)/;
+
+  // DOM references.
+  const elIconBox = document.getElementById("skill-icon-box");
+  const elIcon = document.getElementById("skill-icon");
+  const elIconFallback = document.getElementById("skill-icon-fallback");
+  const elSkillName = document.getElementById("skill-name");
+
+  const elOptSpecialist = document.getElementById("opt-specialist");
+  const elOptStellar = document.getElementById("opt-stellar");
+  const elOptMiracle = document.getElementById("opt-miracle");
+
+  const elBtnSettings = document.getElementById("btn-settings");
+  const elDrawer = document.getElementById("settings-drawer");
+
+  const elStatusAct = document.getElementById("status-act");
+  const elStatusServer = document.getElementById("status-server");
+  const elStatusJob = document.getElementById("status-job");
+
+  const elCfgCraft = document.getElementById("cfg-craftsmanship");
+  const elCfgControl = document.getElementById("cfg-control");
+  const elCfgSims = document.getElementById("cfg-sims");
+  const elCfgStellarCharges = document.getElementById("cfg-stellar-charges");
+  const elCfgServerUrl = document.getElementById("cfg-server-url");
+  const elCfgPollMs = document.getElementById("cfg-poll-ms");
+  const elCfgRecipeId = document.getElementById("cfg-recipe-id");
+  const elCfgManip = document.getElementById("cfg-manipulation");
+  const elCfgSplend = document.getElementById("cfg-splendorous");
+
+  const elBtnProbe = document.getElementById("btn-probe");
+  const elBtnDemo = document.getElementById("btn-demo");
+  const elBtnReset = document.getElementById("btn-reset");
+  const elDebugSummary = document.getElementById("debug-summary");
+  const elDebugRaw = document.getElementById("debug-raw");
+
+  function setBadge(el, text, cls) {
+    el.textContent = text;
+    el.className = "cz-badge" + (cls ? ` ${cls}` : "");
+  }
+
+  function renderIdle(message) {
+    iconLoadToken++;
+    elIcon.classList.remove("visible");
+    elIcon.removeAttribute("src");
+    elIconBox.className = "cz-icon-box idle";
+    elIconFallback.textContent = "CZ";
+    elSkillName.textContent = message || "等待制作";
+    elSkillName.className = "cz-skill-name idle";
+  }
+
+  function renderDone(canFinish) {
+    iconLoadToken++;
+    elIcon.classList.remove("visible");
+    elIcon.removeAttribute("src");
+    elIconBox.className = "cz-icon-box done";
+    elIconFallback.textContent = canFinish ? "OK" : "--";
+    elSkillName.textContent = canFinish ? "制作完成" : "已结束";
+    elSkillName.className = "cz-skill-name done";
+  }
+
+  function renderError(message) {
+    iconLoadToken++;
+    elIcon.classList.remove("visible");
+    elIcon.removeAttribute("src");
+    elIconBox.className = "cz-icon-box idle";
+    elIconFallback.textContent = "!";
+    elSkillName.textContent = message || "连接失败";
+    elSkillName.className = "cz-skill-name error";
+  }
+
+  function renderAction(actionId) {
+    const meta = Data.getActionMeta(actionId, currentJobId);
+    if (!meta) {
+      renderError(`未知技能 #${actionId}`);
+      return;
+    }
+    elSkillName.textContent = meta.name;
+    elSkillName.className = "cz-skill-name";
+    elIconBox.className = "cz-icon-box";
+    elIconFallback.textContent = meta.name.slice(0, 1);
+
+    const urls = Data.getIconUrls(meta.iconId);
+    if (urls.length === 0) {
+      elIcon.classList.remove("visible");
+      return;
+    }
+
+    const token = ++iconLoadToken;
+    let attempt = 0;
+
+    function tryNext() {
+      if (token !== iconLoadToken) return;
+      if (attempt >= urls.length) {
+        elIcon.classList.remove("visible");
+        elIconBox.classList.remove("has-image");
+        return;
+      }
+      const candidate = urls[attempt++];
+      elIcon.onload = () => {
+        if (token !== iconLoadToken) return;
+        Data.markProviderPreferred(candidate.idx);
+        elIcon.classList.add("visible");
+        elIconBox.classList.add("has-image");
+      };
+      elIcon.onerror = () => {
+        if (token !== iconLoadToken) return;
+        tryNext();
+      };
+      elIcon.src = candidate.url;
+    }
+
+    tryNext();
+  }
+
+  function syncSettingsUI() {
+    elOptSpecialist.checked = Boolean(settings.useSpecialist);
+    elOptStellar.checked = Boolean(settings.useStellarSteadyHand);
+    elOptMiracle.checked = Boolean(settings.useMaterialMiracle);
+
+    const prof = getProfile(currentJobId);
+    elCfgCraft.value = prof.craftsmanship;
+    elCfgControl.value = prof.control;
+    elCfgManip.checked = Boolean(prof.manipulation);
+    elCfgSplend.checked = Boolean(prof.splendorous_buff);
+
+    elCfgSims.value = settings.sims;
+    elCfgStellarCharges.value = settings.defaultStellarCharges;
+    elCfgServerUrl.value = settings.serverUrl;
+    elCfgPollMs.value = settings.pollMs;
+    elCfgRecipeId.value = settings.manualRecipeId || "";
+
+    const jobName = Data.JOB_NAMES[currentJobId] || `Job ${currentJobId}`;
+    setBadge(elStatusJob, `职业: ${jobName}`, Data.JOB_NAMES[currentJobId] ? "ok" : "");
+  }
+
+  function getServerBaseUrl() {
+    return (settings.serverUrl || "http://127.0.0.1:8765").trim().replace(/\/+$/, "");
+  }
+
+  async function checkServerHealth() {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 1500);
+      const resp = await fetch(`${getServerBaseUrl()}/health`, { signal: controller.signal });
+      clearTimeout(t);
+      if (resp.ok) {
+        serverOnline = true;
+        setBadge(elStatusServer, "服务: 在线", "ok");
+        return true;
+      }
+    } catch {
+      // Offline.
+    }
+    serverOnline = false;
+    setBadge(elStatusServer, "服务: 离线", "err");
+    return false;
+  }
+
+  // Defensive extraction helpers for FFXIVClientStructs AddonSynthesis JSON.
+  function extractText(node) {
+    if (node === null || node === undefined) return "";
+    if (typeof node === "string") return cleanGameText(node);
+    if (typeof node === "number") return String(node);
+    if (typeof node === "object") {
+      if (typeof node.NodeText === "string") return cleanGameText(node.NodeText);
+      if (node.NodeText && typeof node.NodeText === "object" && typeof node.NodeText.Text === "string") {
+        return cleanGameText(node.NodeText.Text);
+      }
+      if (typeof node.Text === "string") return cleanGameText(node.Text);
+      if (typeof node.String === "string") return cleanGameText(node.String);
+      if (node.AtkTextNode) return extractText(node.AtkTextNode);
+    }
+    return "";
+  }
+
+  function cleanGameText(str) {
+    return String(str)
+      .replace(/[\uE000-\uF8FF]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function extractInt(node, fallback) {
+    const txt = extractText(node).replace(/,/g, "");
+    const m = /-?\d+/.exec(txt);
+    if (!m) return fallback;
+    const val = Number.parseInt(m[0], 10);
+    return Number.isFinite(val) ? val : fallback;
+  }
+
+  function parseSynthesisAddon(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const itemName = extractText(raw.ItemName);
+    const maxProgress = extractInt(raw.MaxProgress, 0);
+    const startingDurability = extractInt(raw.StartingDurability, 0);
+    if (!itemName && maxProgress <= 0 && startingDurability <= 0) {
+      return null;
+    }
+    const conditionText = extractText(raw.Condition);
+    const uiStep = extractInt(raw.StepNumber, 1);
+    const currentProgress = extractInt(raw.CurrentProgress, 0);
+    const currentQuality = extractInt(raw.CurrentQuality, 0);
+    const maxQuality = extractInt(raw.MaxQuality, 0);
+    const currentDurability = extractInt(raw.CurrentDurability, startingDurability);
+
+    const effects = {};
+    for (let i = 1; i <= 9; i++) {
+      const eff = raw[`CraftEffect${i}`];
+      if (!eff || typeof eff !== "object") continue;
+      const name = extractText(eff.Name);
+      if (!name) continue;
+      const mapped = Data.STATUS_NAME_TO_FIELD[name];
+      if (!mapped) continue;
+      if (mapped.type === "bool") {
+        effects[mapped.field] = true;
+      } else if (mapped.type === "stack") {
+        const rem = extractInt(eff.StepsRemaining, 0);
+        if (rem > 0) effects[mapped.field] = rem;
+      }
+    }
+
+    return {
+      itemName,
+      conditionText,
+      condition: Data.parseCondition(conditionText),
+      uiStep,
+      step: Math.max(0, uiStep - 1),
+      progress: currentProgress,
+      maxProgress,
+      quality: currentQuality,
+      maxQuality,
+      durability: currentDurability,
+      maxDurability: startingDurability,
+      effects,
+    };
+  }
+
+  function parseCombatantEffects(combatant) {
+    const out = {};
+    if (!combatant || !Array.isArray(combatant.Effects)) return out;
+    for (const eff of combatant.Effects) {
+      const id = Number(eff.BuffID);
+      const spec = Data.STATUS_ID_TO_FIELD[id];
+      if (!spec) continue;
+      if (spec.type === "bool") {
+        out[spec.field] = true;
+      } else if (spec.type === "stack") {
+        const stack = Number(eff.Stack) || 0;
+        if (stack > 0) out[spec.field] = stack;
+      } else if (spec.type === "seconds") {
+        const timer = Number(eff.Timer) || 0;
+        if (timer > 0) out[spec.field] = timer;
+      }
+    }
+    return out;
+  }
+
+  function recordAction(actionId) {
+    if (actionId === null || actionId === undefined) return;
+    session.lastObservedAction = actionId;
+    if (actionId === 30) session.trainedPerfectionUsed = true;
+    if (actionId === 32) session.heartAndSoulUsed = true;
+    if (actionId === 33) session.carefulObsUsed = Math.min(3, session.carefulObsUsed + 1);
+    if (actionId === 34) session.quickInnovationUsed = true;
+    if (actionId === 35) session.stellarSteadyHandUsed += 1;
+    if (actionId === 37) {
+      session.materialMiracleUsed = true;
+      session.miracleActivatedAtMs = Date.now();
+    }
+
+    // Update combo matching craftzero-core/src/rules.rs.
+    if (actionId === 37) {
+      // Material Miracle keeps combo state unchanged.
+    } else if (actionId === 6) {
+      session.combo = 1; // BasicTouch
+    } else if (actionId === 7 && session.combo === 1) {
+      session.combo = 2; // StandardTouch combo
+    } else if (actionId === 31) {
+      session.combo = 3; // Observe
+    } else {
+      session.combo = 0;
+    }
+  }
+
+  function resetSession() {
+    session = createEmptySession();
+  }
+
+  function handleLogLine(ev) {
+    const line = ev && ev.line;
+    if (!Array.isArray(line) || line.length < 2) return;
+    const type = line[0];
+
+    // 00: Game system log (craft start/finish/fail/cancel).
+    if (type === "00") {
+      const msg = line[4] || "";
+      if (CRAFT_START_RE.test(msg)) {
+        resetSession();
+        session.active = true;
+      } else if (CRAFT_END_RE.test(msg)) {
+        session.active = false;
+        session.lastFingerprint = "";
+      }
+      return;
+    }
+
+    // 21 / 22: NetworkAbility / NetworkAOEAbility.
+    if (type === "21" || type === "22") {
+      const sourceId = parseInt(line[2], 16) || 0;
+      const sourceName = line[3] || "";
+      const isMe = (primaryPlayer.id && sourceId === primaryPlayer.id) || (primaryPlayer.name && sourceName === primaryPlayer.name);
+      if (!isMe) return;
+      const gameActionId = parseInt(line[4], 16) || 0;
+      const actionName = line[5] || "";
+      const czId = Data.resolveActionId(actionName, gameActionId);
+      if (czId !== null) {
+        recordAction(czId);
+        session.lastFingerprint = "";
+      }
+      return;
+    }
+
+    // 26: NetworkBuff (GainsEffect).
+    if (type === "26") {
+      const targetId = parseInt(line[7], 16) || 0;
+      const targetName = line[8] || "";
+      const isMe = (primaryPlayer.id && targetId === primaryPlayer.id) || (primaryPlayer.name && targetName === primaryPlayer.name);
+      if (!isMe) return;
+      const statusId = parseInt(line[2], 16) || 0;
+      const duration = Number.parseFloat(line[4]) || 0;
+      const count = Number.parseInt(line[9], 10) || 0;
+      const spec = Data.STATUS_ID_TO_FIELD[statusId];
+      if (!spec) return;
+      if (spec.type === "bool") {
+        session.logBuffs[spec.field] = true;
+      } else if (spec.type === "stack") {
+        session.logBuffs[spec.field] = count > 0 ? count : 1;
+      } else if (spec.type === "seconds") {
+        session.miracleRemainingFromLog = Math.min(45, Math.max(0, duration));
+        session.miracleLogTimestampMs = Date.now();
+        session.materialMiracleUsed = true;
+      }
+      session.lastFingerprint = "";
+      return;
+    }
+
+    // 30: NetworkBuffRemove (LosesEffect).
+    if (type === "30") {
+      const targetId = parseInt(line[7], 16) || 0;
+      const targetName = line[8] || "";
+      const isMe = (primaryPlayer.id && targetId === primaryPlayer.id) || (primaryPlayer.name && targetName === primaryPlayer.name);
+      if (!isMe) return;
+      const statusId = parseInt(line[2], 16) || 0;
+      const spec = Data.STATUS_ID_TO_FIELD[statusId];
+      if (!spec) return;
+      if (spec.type === "seconds") {
+        session.miracleRemainingFromLog = 0;
+        session.miracleLogTimestampMs = 0;
+        session.miracleActivatedAtMs = 0;
+      } else {
+        delete session.logBuffs[spec.field];
+      }
+      session.lastFingerprint = "";
+    }
+  }
+
+  async function resolveItemIdByName(itemName) {
+    if (!itemName) return null;
+    if (Object.prototype.hasOwnProperty.call(itemIdCache, itemName)) {
+      return itemIdCache[itemName] || null;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
+    try {
+      const url = `https://xivapi-v2.xivcdn.com/api/search?sheets=Item&query=${encodeURIComponent(`Name="${itemName}"`)}&fields=Name&limit=5`;
+      const resp = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const hit = (json.results || []).find((r) => r.fields && r.fields.Name === itemName);
+      if (hit && hit.row_id) {
+        itemIdCache[itemName] = Number(hit.row_id);
+        saveItemCache();
+        return itemIdCache[itemName];
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  async function lookupRecipe(syn) {
+    if (recipeLookupAbort) {
+      recipeLookupAbort.abort();
+    }
+    recipeLookupAbort = new AbortController();
+    const signal = recipeLookupAbort.signal;
+
+    const base = getServerBaseUrl();
+    const manualId = Number.parseInt(settings.manualRecipeId, 10);
+    if (Number.isFinite(manualId) && manualId > 0) {
+      try {
+        const resp = await fetch(`${base}/recipes/lookup?recipe_id=${manualId}&level=${currentLevel}`, { signal });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.matches && data.matches.length > 0) return data.matches[0];
+        }
+      } catch {
+        // Fall through to auto lookup.
+      }
+    }
+
+    const itemId = await resolveItemIdByName(syn.itemName);
+    const params = new URLSearchParams({
+      durability: String(syn.maxDurability),
+      progress: String(syn.maxProgress),
+      quality: String(syn.maxQuality),
+      job_id: String(currentJobId),
+      level: String(currentLevel),
+      limit: "5",
+    });
+
+    if (itemId) {
+      params.set("item_id", String(itemId));
+      try {
+        const resp = await fetch(`${base}/recipes/lookup?${params.toString()}`, { signal });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.matches && data.matches.length > 0) return data.matches[0];
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return null;
+      }
+      params.delete("item_id");
+    }
+
+    try {
+      const resp = await fetch(`${base}/recipes/lookup?${params.toString()}`, { signal });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.matches && data.matches.length > 0) return data.matches[0];
+      }
+    } catch {
+      // Ignore.
+    }
+    return null;
+  }
+
+  function buildAdvisePayload(syn, recipeInfo, cp, maxCp, mergedBuffs) {
+    const prof = getProfile(currentJobId);
+
+    const stellarInitial = settings.useStellarSteadyHand
+      ? (recipeInfo.stellar_steady_hand_charges > 0
+          ? recipeInfo.stellar_steady_hand_charges
+          : Math.max(1, Number(settings.defaultStellarCharges) || 1))
+      : 0;
+    const stellarRemaining = settings.useStellarSteadyHand
+      ? Math.max(0, stellarInitial - session.stellarSteadyHandUsed)
+      : 0;
+
+    // Determine Material Miracle state strictly obeying backend mutex rule.
+    let miracleRemaining = 0;
+    if (mergedBuffs.material_miracle_remaining_seconds > 0) {
+      miracleRemaining = mergedBuffs.material_miracle_remaining_seconds;
+    } else if (session.miracleRemainingFromLog > 0 && session.miracleLogTimestampMs > 0) {
+      const elapsedSec = (Date.now() - session.miracleLogTimestampMs) / 1000;
+      miracleRemaining = Math.max(0, session.miracleRemainingFromLog - elapsedSec);
+    } else if (session.miracleActivatedAtMs > 0) {
+      const elapsedSec = (Date.now() - session.miracleActivatedAtMs) / 1000;
+      miracleRemaining = Math.max(0, 45 - elapsedSec);
+    }
+    miracleRemaining = Math.min(45, Math.max(0, miracleRemaining));
+
+    const miracleAvailable = settings.useMaterialMiracle && !session.materialMiracleUsed && miracleRemaining <= 0;
+
+    return {
+      schema_version: 4,
+      craft_id: session.craftId,
+      state_source: "live",
+      observed_action: session.lastObservedAction,
+      starting_quality: syn.step === 0 ? syn.quality : 0,
+      target_quality: null,
+      sims: Math.min(2048, Math.max(1, Number(settings.sims) || 512)),
+      recipe: {
+        recipe_id: recipeInfo.recipe_id ?? null,
+        is_expert: Boolean(recipeInfo.is_expert),
+        job_level: recipeInfo.job_level || 100,
+        rlvl: recipeInfo.rlvl ?? null,
+        conditions_flag: recipeInfo.conditions_flag ?? 15,
+        durability: recipeInfo.durability,
+        quality: recipeInfo.quality,
+        progress: recipeInfo.progress,
+        quality_modifier: recipeInfo.quality_modifier,
+        quality_divider: recipeInfo.quality_divider,
+        progress_modifier: recipeInfo.progress_modifier,
+        progress_divider: recipeInfo.progress_divider,
+        stellar_steady_hand_charges: stellarInitial,
+      },
+      stats: {
+        craftsmanship: Math.max(1, Number(prof.craftsmanship) || 5400),
+        control: Math.max(1, Number(prof.control) || 4900),
+        cp: Math.max(1, Number(maxCp) || 640),
+        level: Math.max(1, Number(currentLevel) || 100),
+        manipulation: Boolean(prof.manipulation),
+        splendorous_buff: Boolean(prof.splendorous_buff),
+        specialist: Boolean(settings.useSpecialist),
+      },
+      state: {
+        step: syn.step,
+        progress: syn.progress,
+        quality: syn.quality,
+        durability: syn.durability,
+        cp: Math.max(0, Number(cp) || 0),
+        condition: syn.condition,
+        inner_quiet: Number(mergedBuffs.inner_quiet) || 0,
+        muscle_memory: Number(mergedBuffs.muscle_memory) || 0,
+        waste_not: Number(mergedBuffs.waste_not) || 0,
+        veneration: Number(mergedBuffs.veneration) || 0,
+        innovation: Number(mergedBuffs.innovation) || 0,
+        great_strides: Number(mergedBuffs.great_strides) || 0,
+        manipulation: Number(mergedBuffs.manipulation) || 0,
+        final_appraisal: Number(mergedBuffs.final_appraisal) || 0,
+        stellar_steady_hand: Number(mergedBuffs.stellar_steady_hand) || 0,
+        trained_perfection_active: Boolean(mergedBuffs.trained_perfection_active),
+        trained_perfection_used: Boolean(session.trainedPerfectionUsed),
+        heart_and_soul_active: Boolean(mergedBuffs.heart_and_soul_active),
+        heart_and_soul_used: Boolean(session.heartAndSoulUsed),
+        quick_innovation_used: Boolean(session.quickInnovationUsed),
+        careful_obs_used: Number(session.carefulObsUsed) || 0,
+        stellar_steady_hand_charges: stellarRemaining,
+        expedience_active: Boolean(mergedBuffs.expedience_active),
+        combo: Number(session.combo) || 0,
+        material_miracle_available: miracleAvailable,
+        material_miracle_remaining_seconds: miracleAvailable ? 0.0 : miracleRemaining,
+      },
+    };
+  }
+
+  async function requestAdvise(payload) {
+    if (adviseAbort) {
+      adviseAbort.abort();
+    }
+    adviseAbort = new AbortController();
+    const signal = adviseAbort.signal;
+
+    try {
+      const resp = await fetch(`${getServerBaseUrl()}/advise`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      if (!resp.ok) {
+        serverOnline = resp.status < 500;
+        setBadge(elStatusServer, `服务: HTTP ${resp.status}`, "err");
+        renderError(`请求错误 ${resp.status}`);
+        return;
+      }
+      const data = await resp.json();
+      serverOnline = true;
+      setBadge(elStatusServer, `服务: ${Math.round(data.elapsed_ms || 0)}ms`, "ok");
+
+      if (data.terminal || data.action === null || data.action === undefined) {
+        renderDone(Boolean(data.can_finish));
+      } else {
+        renderAction(Number(data.action));
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      serverOnline = false;
+      setBadge(elStatusServer, "服务: 离线", "err");
+      renderError("服务未连接");
+    }
+  }
+
+  function updateDebugView(syn, cp, maxCp, rawAddon) {
+    const parts = [];
+    if (syn) {
+      const rid = session.matchedRecipe ? `#${session.matchedRecipe.recipe_id}` : "未匹配";
+      parts.push(`配方: ${syn.itemName || "-"} (${rid})`);
+      parts.push(`步数: ${syn.uiStep} (step=${syn.step}) | 球色: ${syn.conditionText || "通常"} (${syn.condition})`);
+      parts.push(`进展: ${syn.progress}/${syn.maxProgress} | 品质: ${syn.quality}/${syn.maxQuality}`);
+      parts.push(`耐久: ${syn.durability}/${syn.maxDurability} | CP: ${cp}/${maxCp}`);
+    } else {
+      parts.push("尚未检测到 Synthesis 窗口");
+    }
+    elDebugSummary.textContent = parts.join("\n");
+    if (rawAddon !== undefined) {
+      try {
+        elDebugRaw.textContent = JSON.stringify(rawAddon, null, 2);
+      } catch {
+        elDebugRaw.textContent = String(rawAddon);
+      }
+    }
+  }
+
+  async function pollOnce(forceUpdateRaw) {
+    if (pollingBusy) return;
+    pollingBusy = true;
+
+    const avail = Bridge.isAvailable();
+    setBadge(
+      elStatusAct,
+      avail ? `ACT: ${Bridge.getMode().toUpperCase()}` : "ACT: 独立模式",
+      avail ? "ok" : "warn"
+    );
+
+    if (!avail) {
+      pollingBusy = false;
+      return;
+    }
+
+    let nextDelay = 800;
+    try {
+      const rawAddon = await Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" });
+      const syn = parseSynthesisAddon(rawAddon);
+      if (!syn) {
+        if (forceUpdateRaw) updateDebugView(null, 0, currentMaxCp, rawAddon);
+        pollingBusy = false;
+        scheduleNextPoll(nextDelay);
+        return;
+      }
+
+      nextDelay = Math.max(100, Number(settings.pollMs) || 250);
+
+      // Query primary player combatant for job, level, CP, and Buffs.
+      const query = primaryPlayer.id
+        ? { call: "getCombatants", ids: [primaryPlayer.id] }
+        : primaryPlayer.name
+          ? { call: "getCombatants", names: [primaryPlayer.name] }
+          : { call: "getCombatants" };
+      const combResp = await Bridge.call(query);
+      const combList = combResp && Array.isArray(combResp.combatants) ? combResp.combatants : [];
+      const me = combList[0] || null;
+
+      let cp = currentMaxCp;
+      let maxCp = currentMaxCp;
+      let combatantBuffs = {};
+      if (me) {
+        if (me.Job >= 8 && me.Job <= 15 && me.Job !== currentJobId) {
+          currentJobId = me.Job;
+          syncSettingsUI();
+        }
+        if (me.Level > 0) currentLevel = me.Level;
+        if (me.MaxCP > 0) {
+          maxCp = me.MaxCP;
+          currentMaxCp = me.MaxCP;
+        }
+        if (typeof me.CurrentCP === "number") cp = me.CurrentCP;
+        combatantBuffs = parseCombatantEffects(me);
+      }
+
+      const recipeKey = `${syn.itemName}|${syn.maxDurability}|${syn.maxProgress}|${syn.maxQuality}|${currentJobId}|${settings.manualRecipeId}`;
+      if (recipeKey !== session.recipeKey) {
+        resetSession();
+        session.active = true;
+        session.recipeKey = recipeKey;
+        session.matchedRecipe = await lookupRecipe(syn);
+      }
+
+      if (forceUpdateRaw || !elDrawer.classList.contains("hidden")) {
+        updateDebugView(syn, cp, maxCp, rawAddon);
+      }
+
+      if (!session.matchedRecipe) {
+        renderError("未匹配配方");
+        pollingBusy = false;
+        scheduleNextPoll(nextDelay);
+        return;
+      }
+
+      const mergedBuffs = Object.assign({}, session.logBuffs, syn.effects, combatantBuffs);
+      const payload = buildAdvisePayload(syn, session.matchedRecipe, cp, maxCp, mergedBuffs);
+      const fp = JSON.stringify([
+        payload.recipe.recipe_id,
+        payload.recipe.stellar_steady_hand_charges,
+        payload.stats.specialist,
+        payload.stats.craftsmanship,
+        payload.stats.control,
+        payload.stats.manipulation,
+        payload.stats.splendorous_buff,
+        payload.state.step,
+        payload.state.progress,
+        payload.state.quality,
+        payload.state.durability,
+        payload.state.cp,
+        payload.state.condition,
+        payload.state.inner_quiet,
+        payload.state.muscle_memory,
+        payload.state.waste_not,
+        payload.state.veneration,
+        payload.state.innovation,
+        payload.state.great_strides,
+        payload.state.manipulation,
+        payload.state.final_appraisal,
+        payload.state.stellar_steady_hand,
+        payload.state.stellar_steady_hand_charges,
+        payload.state.trained_perfection_active,
+        payload.state.trained_perfection_used,
+        payload.state.heart_and_soul_active,
+        payload.state.heart_and_soul_used,
+        payload.state.quick_innovation_used,
+        payload.state.careful_obs_used,
+        payload.state.expedience_active,
+        payload.state.combo,
+        payload.state.material_miracle_available,
+        Math.round(payload.state.material_miracle_remaining_seconds),
+      ]);
+
+      if (fp !== session.lastFingerprint) {
+        session.lastFingerprint = fp;
+        await requestAdvise(payload);
+      }
+    } catch (err) {
+      console.error("[CraftZeroOverlay] poll error:", err);
+    } finally {
+      pollingBusy = false;
+      scheduleNextPoll(nextDelay);
+    }
+  }
+
+  function scheduleNextPoll(delayMs) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => pollOnce(false), delayMs);
+  }
+
+  async function runDemoTest() {
+    elSkillName.textContent = "请求中...";
+    elSkillName.className = "cz-skill-name idle";
+    const prof = getProfile(currentJobId);
+    const demoRecipe = {
+      recipe_id: 36208,
+      is_expert: true,
+      job_level: 100,
+      rlvl: 740,
+      conditions_flag: 15,
+      durability: 70,
+      quality: 18000,
+      progress: 6600,
+      quality_modifier: 100,
+      quality_divider: 165,
+      progress_modifier: 100,
+      progress_divider: 270,
+      stellar_steady_hand_charges: 0,
+    };
+    const demoSyn = {
+      itemName: "模拟测试配方",
+      conditionText: "通常",
+      condition: 0,
+      uiStep: 1,
+      step: 0,
+      progress: 0,
+      maxProgress: 6600,
+      quality: 0,
+      maxQuality: 18000,
+      durability: 70,
+      maxDurability: 70,
+    };
+    const payload = buildAdvisePayload(demoSyn, demoRecipe, 640, 640, {});
+    payload.state_source = "preview";
+    payload.stats.craftsmanship = Math.max(1, Number(prof.craftsmanship) || 5400);
+    payload.stats.control = Math.max(1, Number(prof.control) || 4900);
+    await requestAdvise(payload);
+  }
+
+  function bindEvents() {
+    elBtnSettings.addEventListener("click", () => {
+      const hidden = elDrawer.classList.toggle("hidden");
+      elBtnSettings.classList.toggle("active", !hidden);
+      if (!hidden) checkServerHealth();
+    });
+
+    elOptSpecialist.addEventListener("change", () => {
+      settings.useSpecialist = elOptSpecialist.checked;
+      saveSettings();
+      session.lastFingerprint = "";
+      if (Bridge.isAvailable()) pollOnce(false);
+      else if (serverOnline) runDemoTest();
+    });
+
+    elOptStellar.addEventListener("change", () => {
+      settings.useStellarSteadyHand = elOptStellar.checked;
+      saveSettings();
+      session.lastFingerprint = "";
+      if (Bridge.isAvailable()) pollOnce(false);
+      else if (serverOnline) runDemoTest();
+    });
+
+    elOptMiracle.addEventListener("change", () => {
+      settings.useMaterialMiracle = elOptMiracle.checked;
+      saveSettings();
+      session.lastFingerprint = "";
+      if (Bridge.isAvailable()) pollOnce(false);
+      else if (serverOnline) runDemoTest();
+    });
+
+    elCfgCraft.addEventListener("change", () => {
+      setProfileField(currentJobId, "craftsmanship", Math.max(1, Number(elCfgCraft.value) || 5400));
+      session.lastFingerprint = "";
+    });
+    elCfgControl.addEventListener("change", () => {
+      setProfileField(currentJobId, "control", Math.max(1, Number(elCfgControl.value) || 4900));
+      session.lastFingerprint = "";
+    });
+    elCfgManip.addEventListener("change", () => {
+      setProfileField(currentJobId, "manipulation", elCfgManip.checked);
+      session.lastFingerprint = "";
+    });
+    elCfgSplend.addEventListener("change", () => {
+      setProfileField(currentJobId, "splendorous_buff", elCfgSplend.checked);
+      session.lastFingerprint = "";
+    });
+    elCfgSims.addEventListener("change", () => {
+      settings.sims = Math.min(2048, Math.max(1, Number(elCfgSims.value) || 512));
+      saveSettings();
+    });
+    elCfgStellarCharges.addEventListener("change", () => {
+      settings.defaultStellarCharges = Math.min(4, Math.max(1, Number(elCfgStellarCharges.value) || 1));
+      saveSettings();
+      session.lastFingerprint = "";
+    });
+    elCfgServerUrl.addEventListener("change", () => {
+      settings.serverUrl = elCfgServerUrl.value.trim() || "http://127.0.0.1:8765";
+      saveSettings();
+      session.lastFingerprint = "";
+      checkServerHealth();
+    });
+    elCfgPollMs.addEventListener("change", () => {
+      settings.pollMs = Math.min(2000, Math.max(100, Number(elCfgPollMs.value) || 250));
+      saveSettings();
+    });
+    elCfgRecipeId.addEventListener("change", () => {
+      settings.manualRecipeId = elCfgRecipeId.value.trim();
+      saveSettings();
+      session.recipeKey = "";
+      session.lastFingerprint = "";
+    });
+
+    elBtnProbe.addEventListener("click", () => pollOnce(true));
+    elBtnDemo.addEventListener("click", () => runDemoTest());
+    elBtnReset.addEventListener("click", () => {
+      resetSession();
+      renderIdle("等待制作");
+      elDebugSummary.textContent = "会话已重置";
+    });
+
+    // ACT OverlayPlugin lock state.
+    document.addEventListener("onOverlayStateUpdate", (e) => {
+      document.body.classList.toggle("locked", Boolean(e.detail && e.detail.isLocked));
+    });
+
+    Bridge.addListener("ChangePrimaryPlayer", (ev) => {
+      if (ev.charID) primaryPlayer.id = Number(ev.charID) || 0;
+      if (ev.charName) primaryPlayer.name = String(ev.charName);
+    });
+
+    Bridge.addListener("LogLine", handleLogLine);
+  }
+
+  function init() {
+    syncSettingsUI();
+    renderIdle("等待制作");
+    bindEvents();
+    Bridge.start();
+    checkServerHealth();
+    scheduleNextPoll(300);
+  }
+
+  init();
+})();

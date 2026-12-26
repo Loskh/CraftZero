@@ -15,6 +15,7 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 
 from craftzero.model.network import CraftResNetMLP
@@ -100,7 +101,7 @@ class AdviseRequest(BaseModel):
     craft_id: str | None = None
     state_source: str | None = None
     action_count: int | None = None
-    observed_action: str | None = None
+    observed_action: int | str | None = None
     observed_at: datetime | None = None
     confirmed_at: datetime | None = None
     recipe: RecipePayload
@@ -123,7 +124,7 @@ class HeadValues(BaseModel):
 
 
 class CandidateInfo(BaseModel):
-    action: str
+    action: int
     prob: float
     prior: float
     q_value: float
@@ -151,7 +152,7 @@ class ServeMeta(BaseModel):
 
 
 class AdviseResponse(BaseModel):
-    action: str | None
+    action: int | None
     terminal: bool
     elapsed_ms: float
     can_finish: bool = True
@@ -178,13 +179,20 @@ _NORM_TO_ACTION: dict[str, Action] = {
 }
 
 
-def _resolve_action_name(name: str | None) -> Action | None:
-    if not name:
+def _resolve_action_name(value: int | str | None) -> Action | None:
+    if value is None or isinstance(value, bool):
         return None
-    act = _NAME_TO_ACTION.get(name) or _ACTION_ALIASES.get(name)
+    if isinstance(value, int):
+        try:
+            return Action(value)
+        except ValueError:
+            return None
+    if not value:
+        return None
+    act = _NAME_TO_ACTION.get(value) or _ACTION_ALIASES.get(value)
     if act is not None:
         return act
-    return _NORM_TO_ACTION.get(name.lower().replace("_", "").replace(" ", ""))
+    return _NORM_TO_ACTION.get(value.lower().replace("_", "").replace(" ", ""))
 
 
 @dataclass(slots=True)
@@ -276,11 +284,11 @@ def _extract_oracle_metrics(evaluator: Any, sim_state: SimState, ctx: SimContext
 def _next_condition_probs(
     sim_state: SimState,
     ctx: SimContext,
-    action_name: str | None,
+    action: Action | int | str | None,
 ) -> dict[str, float] | None:
-    if not action_name or sim_state.is_terminal(ctx):
+    if action is None or sim_state.is_terminal(ctx):
         return None
-    act = _NAME_TO_ACTION.get(action_name)
+    act = action if isinstance(action, Action) else _resolve_action_name(action)
     if act is None:
         return None
     try:
@@ -301,7 +309,7 @@ def _resolved_info(
     match: Match,
     ctx: SimContext,
     sim_state: SimState,
-    action_name: str | None,
+    action: Action | int | str | None,
 ) -> dict[str, Any]:
     return {
         "recipe_id": match.recipe_id,
@@ -324,7 +332,7 @@ def _resolved_info(
             for k, p in ctx.active_conditions
             if p > 0
         },
-        "next_condition_probs": _next_condition_probs(sim_state, ctx, action_name),
+        "next_condition_probs": _next_condition_probs(sim_state, ctx, action),
     }
 
 
@@ -490,6 +498,12 @@ def create_serve_app(
         return ctx, oracle, evaluator, match, False, prepare_ms
 
     app = FastAPI(title="CraftZero Craftimizer Sidecar", version="1.0.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.model_info = model_info
     app.state.server_info = server_info
 
@@ -583,7 +597,7 @@ def create_serve_app(
         ctx: SimContext,
         sim_state: SimState,
         evaluator: NeuralRaphaelEvaluator,
-        action_name: str | None,
+        action: Action | int | str | None,
         cache_hit: bool,
         prepare_ms: float,
         total_ms: float,
@@ -591,7 +605,7 @@ def create_serve_app(
     ) -> dict[str, Any]:
         trace: dict[str, Any] = {
             "decision_source": decision_source,
-            "resolved": _resolved_info(match, ctx, sim_state, action_name),
+            "resolved": _resolved_info(match, ctx, sim_state, action),
             "oracle": _extract_oracle_metrics(evaluator, sim_state, ctx),
             "timing": {
                 "cache_hit": cache_hit,
@@ -675,7 +689,7 @@ def create_serve_app(
                     ctx=ctx,
                     sim_state=sim_state,
                     evaluator=evaluator,
-                    action_name=None,
+                    action=None,
                     cache_hit=cache_hit,
                     prepare_ms=prepare_ms,
                     total_ms=total_ms,
@@ -689,11 +703,11 @@ def create_serve_app(
                     sess.rollback_action = None
                     sess.last_state = sim_state
                     sess.last_action = int(fixed)
-                action_name = ACTION_NAMES[fixed][0]
+                action_id = int(fixed)
                 source = origin or "fixed"
                 total_ms = (time.perf_counter() - t0) * 1000.0
                 resp = AdviseResponse(
-                    action=action_name,
+                    action=action_id,
                     terminal=False,
                     elapsed_ms=total_ms,
                     can_finish=_safe_can_finish(oracle, sim_state),
@@ -713,7 +727,7 @@ def create_serve_app(
                     ctx=ctx,
                     sim_state=sim_state,
                     evaluator=evaluator,
-                    action_name=action_name,
+                    action=fixed,
                     cache_hit=cache_hit,
                     prepare_ms=prepare_ms,
                     total_ms=total_ms,
@@ -736,10 +750,10 @@ def create_serve_app(
                     sess_h.rollback_action = None
                     sess_h.last_state = sim_state
                     sess_h.last_action = int(handoff_act)
-                    action_name = ACTION_NAMES[handoff_act][0]
+                    action_id = int(handoff_act)
                     total_ms = (time.perf_counter() - t0) * 1000.0
                     resp = AdviseResponse(
-                        action=action_name,
+                        action=action_id,
                         terminal=False,
                         elapsed_ms=total_ms,
                         can_finish=True,
@@ -760,7 +774,7 @@ def create_serve_app(
                         ctx=ctx,
                         sim_state=sim_state,
                         evaluator=evaluator,
-                        action_name=action_name,
+                        action=handoff_act,
                         cache_hit=cache_hit,
                         prepare_ms=prepare_ms,
                         total_ms=total_ms,
@@ -871,7 +885,7 @@ def create_serve_app(
                 "distinct_leaves": int(getattr(res, "distinct_leaves", 0)),
             }
             best_action = Action(res.action)
-            action_name = ACTION_NAMES[best_action][0]
+            action_id = int(best_action)
             fs = oracle.finish_solver
             can_finish = _safe_can_finish(oracle, sim_state)
             det = evaluator.predict_detailed(sim_state, ctx)
@@ -890,7 +904,7 @@ def create_serve_app(
                 act = Action(row["action"])
                 candidates.append(
                     CandidateInfo(
-                        action=ACTION_NAMES[act][0],
+                        action=int(act),
                         prob=float(row["prob"]),
                         prior=float(row["prior"]),
                         q_value=float(row["q_value"]),
@@ -900,7 +914,7 @@ def create_serve_app(
                 )
             total_ms = (time.perf_counter() - t0) * 1000.0
             resp = AdviseResponse(
-                action=action_name,
+                action=action_id,
                 terminal=False,
                 elapsed_ms=total_ms,
                 can_finish=bool(can_finish),
@@ -924,7 +938,7 @@ def create_serve_app(
                 ctx=ctx,
                 sim_state=sim_state,
                 evaluator=evaluator,
-                action_name=action_name,
+                action=best_action,
                 cache_hit=cache_hit,
                 prepare_ms=prepare_ms,
                 total_ms=total_ms,

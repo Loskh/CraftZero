@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CraftZero Overlay</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="cz-root" class="cz-card">
+    <button id="btn-settings" class="cz-gear" type="button" title="设置与探测" aria-label="设置与探测">⚙</button>
+
+    <main class="cz-main" aria-live="polite">
+      <div class="cz-icon-box" id="skill-icon-box">
+        <img id="skill-icon" class="cz-icon" alt="" />
+        <div id="skill-icon-fallback" class="cz-icon-fallback" aria-hidden="true">CZ</div>
+      </div>
+      <div id="skill-name" class="cz-skill-name">等待制作</div>
+    </main>
+
+    <section class="cz-options" aria-label="技能开关">
+      <label class="cz-check" title="是否使用专家技能（专心致志 / 设计变动 / 快速改革）">
+        <input type="checkbox" id="opt-specialist" />
+        <span>专家技能</span>
+      </label>
+      <label class="cz-check" title="是否使用宇宙稳手">
+        <input type="checkbox" id="opt-stellar" />
+        <span>宇宙稳手</span>
+      </label>
+      <label class="cz-check" title="是否使用奇迹之材">
+        <input type="checkbox" id="opt-miracle" />
+        <span>奇迹之材</span>
+      </label>
+    </section>
+
+    <section id="settings-drawer" class="cz-drawer hidden" aria-label="设置与状态探测">
+      <div class="cz-status-row">
+        <span class="cz-badge" id="status-act">ACT: 检测中</span>
+        <span class="cz-badge" id="status-server">服务: 检测中</span>
+        <span class="cz-badge" id="status-job">职业: -</span>
+      </div>
+
+      <div class="cz-grid">
+        <label class="cz-field">
+          <span>作业精度</span>
+          <input type="number" id="cfg-craftsmanship" min="1" max="99999" step="1" />
+        </label>
+        <label class="cz-field">
+          <span>加工精度</span>
+          <input type="number" id="cfg-control" min="1" max="99999" step="1" />
+        </label>
+        <label class="cz-field">
+          <span>模拟次数</span>
+          <input type="number" id="cfg-sims" min="1" max="2048" step="32" />
+        </label>
+        <label class="cz-field">
+          <span>稳手默认次数</span>
+          <input type="number" id="cfg-stellar-charges" min="1" max="4" step="1" />
+        </label>
+        <label class="cz-field cz-field-wide">
+          <span>CraftZero 服务地址</span>
+          <input type="text" id="cfg-server-url" placeholder="http://127.0.0.1:8765" />
+        </label>
+        <label class="cz-field">
+          <span>轮询间隔 (ms)</span>
+          <input type="number" id="cfg-poll-ms" min="100" max="2000" step="50" />
+        </label>
+        <label class="cz-field">
+          <span>手动配方 ID</span>
+          <input type="number" id="cfg-recipe-id" min="1" placeholder="自动" />
+        </label>
+      </div>
+
+      <div class="cz-inline-checks">
+        <label class="cz-check">
+          <input type="checkbox" id="cfg-manipulation" />
+          <span>已解锁掌握</span>
+        </label>
+        <label class="cz-check">
+          <input type="checkbox" id="cfg-splendorous" />
+          <span>辉煌主手</span>
+        </label>
+      </div>
+
+      <div class="cz-actions">
+        <button id="btn-probe" type="button" class="cz-btn">探测 Synthesis</button>
+        <button id="btn-demo" type="button" class="cz-btn">模拟测试</button>
+        <button id="btn-reset" type="button" class="cz-btn">重置会话</button>
+      </div>
+
+      <div id="debug-summary" class="cz-debug-summary">尚未检测到制作窗口</div>
+      <details class="cz-raw-details">
+        <summary>原始探测数据</summary>
+        <pre id="debug-raw" class="cz-debug-raw">{}</pre>
+      </details>
+    </section>
+  </div>
+
+  <script src="actions.js"></script>
+  <script src="overlay_bridge.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
