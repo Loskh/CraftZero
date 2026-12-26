@@ -172,6 +172,8 @@ def _safe_mask_with_handle(
 class _InterruptedBound:
     min_quality: int
     max_steps: int
+    max_duration: int
+    strict_better: bool
     allow_non_max: bool
     max_nodes: int
     timeout_ms: int
@@ -252,23 +254,9 @@ class _ContinuationCache:
         allow_non_max: bool,
         target_quality: int,
     ) -> bool:
-        if not sol.solved:
-            return False
         if not allow_non_max and sol.capped_quality < target_quality:
             return False
-        if sol.capped_quality > min_quality:
-            return True
-        if sol.capped_quality < min_quality:
-            return False
-        if sol.steps < max_steps:
-            return True
-        if sol.steps > max_steps:
-            return False
-        if sol.duration < max_duration:
-            return True
-        if sol.duration > max_duration:
-            return False
-        return not strict_better
+        return sol.meets_score(min_quality, max_steps, max_duration, strict_better)
 
     def lookup(
         self,
@@ -313,9 +301,11 @@ class _ContinuationCache:
                         return self._no_sol()
         for ib in entry.interrupted_bounds:
             if (
-                ib.min_quality <= min_quality
-                and ib.max_steps >= max_steps
-                and (ib.allow_non_max or not allow_non_max)
+                ib.min_quality == min_quality
+                and ib.max_steps == max_steps
+                and ib.max_duration == max_duration
+                and ib.strict_better == strict_better
+                and ib.allow_non_max == allow_non_max
                 and (ib.max_nodes == 0 or (max_nodes > 0 and ib.max_nodes >= max_nodes))
                 and (ib.timeout_ms == 0 or (timeout_ms > 0 and ib.timeout_ms >= timeout_ms))
             ):
@@ -346,7 +336,7 @@ class _ContinuationCache:
                 min_quality == 0 and max_steps >= 255 and allow_non_max
             ):
                 entry.optimal_sol = sol
-        elif sol.status == "no_solution":
+        elif sol.status == "no_solution" and sol.optimal:
             if max_steps >= 255 and allow_non_max and min_quality < entry.no_sol_min_quality:
                 entry.no_sol_min_quality = min_quality
             if min_quality == 0 and max_steps >= 255 and allow_non_max:
@@ -365,10 +355,12 @@ class _ContinuationCache:
                     )
                     if len(entry.no_target_strict_bounds) < 4:
                         entry.no_target_strict_bounds.append(new_nb)
-        elif sol.status == "interrupted":
+        elif sol.status == "interrupted" and (max_nodes or timeout_ms):
             new_b = _InterruptedBound(
                 min_quality=min_quality,
                 max_steps=max_steps,
+                max_duration=max_duration,
+                strict_better=strict_better,
                 allow_non_max=allow_non_max,
                 max_nodes=max_nodes,
                 timeout_ms=timeout_ms,

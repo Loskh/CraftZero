@@ -211,6 +211,13 @@ class MidstateSolution:
     def reaches_target(self, target_quality: int) -> bool:
         return self.solved and self.final_quality >= target_quality
 
+    def meets_score(
+        self, min_quality: int, max_steps: int, max_duration: int, strict: bool
+    ) -> bool:
+        score = (self.capped_quality, -self.steps, -self.duration)
+        bound = (min_quality, -max_steps, -max_duration)
+        return self.solved and (score > bound if strict else score >= bound)
+
     def is_better_than(self, other: MidstateSolution) -> bool:
         if not self.solved:
             return False
@@ -389,6 +396,24 @@ _FA_WAIT_OR_PROGRESS_ACTIONS: tuple[Action, ...] = (
     Action.WASTE_NOT_2,
     Action.TRAINED_PERFECTION,
 )
+
+
+_SHORT_MACRO_ACTIONS = frozenset(
+    {
+        Action.WASTE_NOT,
+        Action.WASTE_NOT_2,
+        Action.VENERATION,
+        Action.GREAT_STRIDES,
+        Action.INNOVATION,
+        Action.MANIPULATION,
+        Action.STELLAR_STEADY_HAND,
+    }
+)
+
+
+def _prefix_duration(actions: tuple[Action, ...]) -> int:
+    # Match Raphael's macro score, including three-second Observe and specialist actions.
+    return sum(2 if action in _SHORT_MACRO_ACTIONS else 3 for action in actions)
 
 
 class MidstateSolverHandle:
@@ -855,10 +880,9 @@ class MidstateSolverHandle:
             hs_avail_override=False,
             qi_avail_override=True,
         )
-        if sol_qi.is_better_than(sol_hs):
-            return sol_qi
-        if sol_hs.solved:
-            return sol_hs
+        if sol_hs.solved or sol_qi.solved:
+            best = sol_qi if sol_qi.is_better_than(sol_hs) else sol_hs
+            return replace(best, optimal=sol_hs.optimal and sol_qi.optimal)
         return sol_qi if sol_qi.status != "no_solution" else sol_hs
 
     def _solve_with_final_appraisal(
@@ -891,7 +915,11 @@ class MidstateSolverHandle:
         )
         if direct.solved:
             ok, rep_q, fa_snap = _replay_normal_completion(self.ctx, norm_root, direct.actions)
-            if ok and (self.adversarial or rep_q >= direct.capped_quality):
+            if (
+                ok
+                and (self.adversarial or rep_q >= direct.capped_quality)
+                and direct.meets_score(min_quality, max_steps, max_duration, strict_better)
+            ):
                 return direct
         else:
             fa_snap = None
@@ -906,22 +934,27 @@ class MidstateSolverHandle:
         sub_calls = 0
         max_sub_calls = 24
 
+        def _consider(candidate: MidstateSolution) -> None:
+            nonlocal best
+            if not candidate.meets_score(min_quality, max_steps, max_duration, strict_better):
+                return
+            if not allow_non_max and candidate.capped_quality < self.ctx.target_quality:
+                return
+            if best is None or candidate.is_better_than(best):
+                best = candidate
+
         def _try_suffix(prefix: tuple[Action, ...], cur: SimState) -> None:
-            nonlocal best, sub_calls
-            if sub_calls >= max_sub_calls:
+            nonlocal sub_calls
+            if sub_calls >= max_sub_calls or cur.step >= self.ctx.max_steps:
                 return
             sub_calls += 1
-            rem_steps = max(0, max_steps - len(prefix)) if max_steps < 255 else 255
-            inc_q = best.capped_quality if best is not None else min_quality
-            inc_s = min(rem_steps, best.steps - len(prefix)) if best is not None else rem_steps
-            if inc_s < 0:
-                return
+            duration = _prefix_duration(prefix)
             sub = self._solve_split_delin(
                 cur,
-                min_quality=inc_q,
-                max_steps=inc_s,
-                max_duration=255,
-                strict_better=False,
+                min_quality=best.capped_quality if best else min_quality,
+                max_steps=max(0, (best.steps if best else max_steps) - len(prefix)),
+                max_duration=max(0, (best.duration if best else max_duration) - duration),
+                strict_better=best is not None or strict_better,
                 allow_non_max_quality_override=allow_non_max_quality_override,
                 max_nodes=max_nodes,
                 timeout_ms=timeout_ms,
@@ -929,6 +962,9 @@ class MidstateSolverHandle:
                 unreliable_quality=0,
             )
             if sub.solved:
+                ok, rep_q, _ = _replay_normal_completion(self.ctx, cur, sub.actions)
+                if not ok or (not self.adversarial and rep_q < sub.capped_quality):
+                    return
                 full_actions = prefix + sub.actions
                 cand = MidstateSolution(
                     solved=True,
@@ -936,44 +972,37 @@ class MidstateSolverHandle:
                     final_quality=sub.final_quality,
                     capped_quality=sub.capped_quality,
                     steps=len(full_actions),
-                    duration=len(prefix) * 3 + sub.duration,
+                    duration=duration + sub.duration,
                     optimal=False,
                     solve_ms=sub.solve_ms,
                     inserted_nodes=sub.inserted_nodes,
                     processed_nodes=sub.processed_nodes,
                     status="solved",
                 )
-                if best is None or cand.is_better_than(best):
-                    best = cand
+                _consider(cand)
 
         if fa_snap is not None:
             _try_suffix(fa_snap[0], fa_snap[1])
 
         def _rec(cur: SimState, prefix: tuple[Action, ...], depth: int) -> None:
-            nonlocal best
             if sub_calls >= max_sub_calls:
                 return
             if cur.is_completed(self.ctx):
                 capped = min(self.ctx.target_quality, cur.quality)
-                if not allow_non_max and capped < self.ctx.target_quality:
-                    return
-                if capped < min_quality:
-                    return
                 cand = MidstateSolution(
                     solved=True,
                     actions=prefix,
                     final_quality=cur.quality,
                     capped_quality=capped,
                     steps=len(prefix),
-                    duration=len(prefix) * 3,
+                    duration=_prefix_duration(prefix),
                     optimal=False,
                     solve_ms=0.0,
                     inserted_nodes=0,
                     processed_nodes=0,
                     status="solved",
                 )
-                if best is None or cand.is_better_than(best):
-                    best = cand
+                _consider(cand)
                 return
             if cur.durability <= 0 or cur.step >= self.ctx.max_steps:
                 return
@@ -983,20 +1012,7 @@ class MidstateSolverHandle:
             if depth >= 2:
                 return
 
-            key = (
-                cur.progress,
-                cur.quality,
-                cur.durability,
-                cur.cp,
-                cur.final_appraisal,
-                cur.inner_quiet,
-                cur.waste_not,
-                cur.veneration,
-                cur.innovation,
-                cur.great_strides,
-                cur.manipulation,
-                cur.combo,
-            )
+            key = (cur, len(prefix), _prefix_duration(prefix))
             if key in seen:
                 return
             seen.add(key)
@@ -1030,21 +1046,32 @@ class MidstateSolverHandle:
                 _rec(nxt, prefix + (act,), depth + 1)
 
         _rec(norm_root, (), 0)
+        if best is None and norm_root.final_appraisal > 2:
+            cur = norm_root
+            prefix = ()
+            while cur.final_appraisal and is_action_legal(cur, self.ctx, Action.OBSERVE):
+                cur = apply_action_outcome(cur, self.ctx, Action.OBSERVE, True)
+                prefix += (Action.OBSERVE,)
+            if not cur.final_appraisal:
+                _try_suffix(prefix, cur)
         if best is not None:
             return best
-        return direct if not direct.solved else MidstateSolution(
+        if direct.status == "error":
+            return direct
+        # The restricted prefix search cannot prove that no continuation exists.
+        return MidstateSolution(
             solved=False,
             actions=(),
             final_quality=0,
             capped_quality=0,
             steps=0,
             duration=0,
-            optimal=True,
+            optimal=False,
             solve_ms=direct.solve_ms,
             inserted_nodes=direct.inserted_nodes,
             processed_nodes=direct.processed_nodes,
-            status="no_solution",
-            error="NoSolution",
+            status="interrupted",
+            error="Interrupted",
         )
 
     def solve_from(
@@ -1068,7 +1095,11 @@ class MidstateSolverHandle:
                 if allow_non_max_quality_override is None
                 else allow_non_max_quality_override
             )
-            if (not allow_nm and capped < self.ctx.target_quality) or capped < min_quality:
+            if (
+                (not allow_nm and capped < self.ctx.target_quality)
+                or capped < min_quality
+                or (strict_better and (capped, 0, 0) == (min_quality, max_steps, max_duration))
+            ):
                 return MidstateSolution(
                     solved=False,
                     actions=(),
