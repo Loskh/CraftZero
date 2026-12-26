@@ -114,14 +114,16 @@ cargo build --manifest-path inference/Cargo.toml --release -p craftzero-serve -p
 powershell -NoProfile -ExecutionPolicy Bypass -File inference/scripts/build_release.ps1 -Targets generic,avx2,avx512
 ```
 
-For Python development (`datagen/` and `training/`):
+For Python development, build `craftzero-ffi` above and install both namespace packages from the repository root with [uv](https://docs.astral.sh/uv/).
 
 ```powershell
-ruff check datagen/ training/ tests/
-pytest -q tests/
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe -e ./datagen -e ./training --group dev
+.venv/Scripts/python.exe -m ruff check datagen/ training/ tests/
+.venv/Scripts/python.exe -m pytest -q tests/
 ```
 
-See [docs/architecture.md](docs/architecture.md) for crate boundaries, cache layout, and export details.
+See [training prerequisites and CPU smoke test](training/README.md) and [architecture](docs/architecture.md).
 
 ---
 

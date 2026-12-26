@@ -7,8 +7,9 @@ import json
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict, replace
+from dataclasses import replace
 from functools import lru_cache
+from io import BytesIO
 
 import numpy as np
 import torch
@@ -17,7 +18,6 @@ from craftzero.model.network import CraftResNetMLP
 from craftzero.search.low_gear import NeuralRaphaelEvaluator
 from craftzero.search.mpc import MidstateContinuationOracle, MPCConfig
 from craftzero.serve import make_search_mcts, search_advice
-from craftzero.sim.conditions import VERSION
 from craftzero.sim.constants import Action
 from craftzero.sim.rules import (
     action_success_rate,
@@ -28,9 +28,16 @@ from craftzero.sim.rules import (
 )
 from craftzero.sim.state import SimState
 from craftzero.v4.decision import fixed_advice
+from craftzero.v4.evaluation import (
+    DEFAULT_BUDGET,
+    expected_scenario,
+    fingerprint,
+    matches,
+    scenario,
+)
 from craftzero.v4.handoff import HandoffConfig, StrictHandoffController, solve_opening_certificate
 from craftzero.v4.materials import tables
-from craftzero.v4.panels import ROOT, SEED, group, mechanism, panel, stress
+from craftzero.v4.panels import ROOT, SEED, panel, stress
 from craftzero.v4.verify import evidence, goal
 
 
@@ -49,18 +56,28 @@ def draw(s, c, a, u, v):
     return replace(p, condition=int(color)), bool(success)
 
 
+def network(path, sha256=None):
+    return _network(path, sha256 or fingerprint(path))
+
+
 @lru_cache(maxsize=10)
-def network(path):
-    return CraftResNetMLP.load_checkpoint(path)[0].eval()
+def _network(path, sha256):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError(f"Checkpoint changed before loading {path}")
+    return CraftResNetMLP.load_checkpoint(BytesIO(data))[0].eval()
 
 
-def play(case, oracle, c, env, model, method, budget, n, start, proof, *, opening_route=None):
+def play(
+    case, oracle, c, env, model, method, budget, n, start, proof, *, sha256=None, opening_route=None
+):
+    sha256 = sha256 or fingerprint(model)
     rng = np.random.default_rng(SEED)
     latency = []
     search_stats = dict(calls=0, sims=0, distinct_leaves=0, tt_hits=0, tree_reuse_hits=0)
     decision_counts: dict[str, int] = {}
 
-    ev = NeuralRaphaelEvaluator(network(model), oracle)
+    ev = NeuralRaphaelEvaluator(network(model, sha256), oracle)
     handoff = (
         StrictHandoffController(c, oracle, ev, HandoffConfig(), opening_route=opening_route)
         if method == "serve"
@@ -162,17 +179,12 @@ def play(case, oracle, c, env, model, method, budget, n, start, proof, *, openin
             )
         )
     return dict(
-        case=asdict(case),
-        ctx=asdict(c),
-        environment=asdict(env.recipe),
-        group=group(case.rid),
-        mechanism=mechanism(case.rid),
+        **scenario(case, c, env),
         proof=proof,
         method=method,
         budget=budget if method != "net" else 0,
         model=str(model),
-        sha256=hashlib.sha256(model.read_bytes()).hexdigest(),
-        rules=VERSION,
+        sha256=sha256,
         ms=np.percentile(latency, [50, 95]).tolist(),
         calls=len(latency),
         decisions=decision_counts if handoff else None,
@@ -189,7 +201,7 @@ def worker(job):
     with MidstateContinuationOracle(MPCConfig(threads=1, use_adversarial=False)) as oracle:
         oracle.prepare_scenario(c)
         proof = evidence(c, oracle)
-        for path, model, method in outputs:
+        for path, model, method, sha256 in outputs:
             prepare_ms = 0.0
             opening_route = None
             if method == "serve":
@@ -197,14 +209,24 @@ def worker(job):
                 opening_route = solve_opening_certificate(c, oracle, HandoffConfig())
                 prepare_ms = (time.perf_counter() - t) * 1000
             data = play(
-                case, oracle, c, env, model, method, budget, n, start, proof,
+                case,
+                oracle,
+                c,
+                env,
+                model,
+                method,
+                budget,
+                n,
+                start,
+                proof,
+                sha256=sha256,
                 opening_route=opening_route,
             )
             data["extra_prepare_ms"] = prepare_ms
             temp = path.with_suffix(f".{os.getpid()}.tmp")
             with gzip.open(temp, "wt", encoding="utf8", compresslevel=2) as f:
                 json.dump(data, f)
-            temp.rename(path)
+            temp.replace(path)
     return case.label
 
 
@@ -234,6 +256,9 @@ def batches(case, outputs, pack):
 
 
 def run(args):
+    models = {key: ROOT / key / "best.pt" for key in args.models}
+    digests = {key: fingerprint(path) for key, path in models.items()}
+    seeds = range(SEED + args.start, SEED + args.start + args.n)
     out = ROOT / args.name
     out.mkdir(exist_ok=True, parents=True)
     stamp = out / "config.json"
@@ -254,12 +279,16 @@ def run(args):
         if args.axis and case.axis != args.axis:
             continue
         outputs = []
+        expected = expected_scenario(case)
         for method in args.methods:
-            for key in args.models:
-                model = ROOT / key / "best.pt"
+            for key, model in models.items():
                 p = out / f"{case.label}_{key.replace('/', '-')}_{method}.json.gz"
-                if not p.exists():
-                    outputs.append((p, model, method))
+                if p.is_file():
+                    with gzip.open(p, "rt", encoding="utf8") as f:
+                        record = json.load(f)
+                    if matches(record, expected, method, args.budget, digests[key], seeds):
+                        continue
+                outputs.append((p, model, method, digests[key]))
         if outputs:
             for chunk in batches(case, outputs, args.pack):
                 jobs.append((case, chunk, args.n, args.budget, args.start))
@@ -290,9 +319,12 @@ def run(args):
                 print(line, file=f)
         if errors:
             raise RuntimeError(errors)
+    for key, model in models.items():
+        if fingerprint(model) != digests[key]:
+            raise ValueError(f"Checkpoint changed during evaluation: {model}")
 
 
-if __name__ == "__main__":
+def parser():
     p = argparse.ArgumentParser()
     p.add_argument("name")
     p.add_argument("--side", default="val_7x")
@@ -302,7 +334,11 @@ if __name__ == "__main__":
     p.add_argument("--models", nargs="+", default=["exit44_soup"])
     p.add_argument("--methods", nargs="+", choices=["net", "serve"], default=["net", "serve"])
     p.add_argument("--n", type=int, default=300)
-    p.add_argument("--budget", type=int, default=64)
+    p.add_argument("--budget", type=int, default=DEFAULT_BUDGET)
     p.add_argument("--start", type=int, default=0)
     p.add_argument("--workers", type=int, default=6)
-    run(p.parse_args())
+    return p
+
+
+if __name__ == "__main__":
+    run(parser().parse_args())

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import torch
 import torch.nn as nn
@@ -185,7 +185,7 @@ class CraftResNetMLP(nn.Module):
     @classmethod
     def load_checkpoint(
         cls,
-        path: str | Path,
+        path: str | Path | BinaryIO,
         device: str | torch.device = "cpu",
     ) -> tuple[CraftResNetMLP, dict[str, Any]]:
         from craftzero.v4.encoding import compatible_schema

@@ -5,9 +5,12 @@ description = "FFXIV 7.x Expert Crafting AI — Rust Inference Engine v1 + Pytho
 readme = "README.md"
 requires-python = ">=3.11"
 
+[dependency-groups]
+dev = ["httpx>=0.27", "pytest>=8", "ruff>=0.9"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["datagen/src", "training/src"]
+pythonpath = [".", "datagen/src", "training/src"]
 
 [tool.ruff]
 target-version = "py311"

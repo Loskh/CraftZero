@@ -3,12 +3,14 @@
 import argparse
 import csv
 import gzip
+import hashlib
 import json
 from collections import Counter, defaultdict
 
 import numpy as np
 
-from craftzero.v4.panels import ROOT, SEED
+from craftzero.v4.evaluation import DEFAULT_BUDGET, expected_scenario, fingerprint, matches
+from craftzero.v4.panels import ROOT, SEED, panel
 
 
 def load_runs(names):
@@ -29,9 +31,12 @@ def merge_runs(records):
     combined = {}
     for d in records:
         name = d["case_id"]
-        if d.get("sha256") and checkpoints.setdefault(d["key"], d["sha256"]) != d["sha256"]:
+        digest = d.get("sha256")
+        if checkpoints.setdefault(d["key"], digest) != digest:
             raise ValueError(f"checkpoint mismatch for {d['key']}")
         first = by_case.setdefault(name, d)
+        if d.get("rules") != first.get("rules"):
+            raise ValueError(f"rule version mismatch for {name}")
         if any(d[k] != first[k] for k in ("case", "ctx", "environment", "group", "mechanism")):
             raise ValueError(f"case mismatch for {name}")
 
@@ -185,6 +190,32 @@ def cross_search(records, policies, ids=None):
         raise ValueError("Missing requested recipes")
 
 
+def validate_records(records, validation_panel, models, ids, seeds):
+    checkpoints = {}
+    for d in records:
+        key = d["key"].split("@", 1)[-1] if d["method"] == "search" else d["key"]
+        path = ROOT / key / "best.pt"
+        if key not in checkpoints and (validation_panel or path.is_file()):
+            checkpoints[key] = fingerprint(path)
+        if key in checkpoints and d.get("sha256") != checkpoints[key]:
+            raise ValueError(f"checkpoint mismatch for {key}")
+    if validation_panel:
+        cases = {c.label: expected_scenario(c) for c in panel(validation_panel) if c.rid in ids}
+        required = {
+            (label, method, key) for label in cases for method in ("net", "serve") for key in models
+        }
+        for d in records:
+            label, method, key = d["case_id"], d["method"], d["key"]
+            if (label, method, key) not in required or not matches(
+                d, cases[label], method, DEFAULT_BUDGET, checkpoints[key], range(SEED, SEED + seeds)
+            ):
+                raise ValueError(f"Stale validation data for {label}/{method}/{key}")
+            required.remove((label, method, key))
+        if required:
+            raise ValueError(f"Incomplete validation panel: {sorted(required)}")
+    return checkpoints
+
+
 def report(
     names,
     out=None,
@@ -195,7 +226,10 @@ def report(
     axis=None,
     policies=None,
     ids=None,
+    validation_panel=None,
 ):
+    if validation_panel and (not models or not ids or not seeds or axis or policies):
+        raise ValueError("Validation requires --models, --ids and --seeds for all axes")
     by = defaultdict(list)
     detail = []
     proofs = {}
@@ -208,7 +242,17 @@ def report(
             )
         merged = cross_search(merged, policies, ids)
     records = list(selected(merged, seeds, policies or models, axis, ids))
-    filters = dict(seeds=seeds, models=models, axis=axis, policies=policies, ids=ids)
+    checkpoints = validate_records(records, validation_panel, models, ids, seeds)
+    inputs = dict(
+        names=names,
+        reference=reference,
+        frozen=frozen,
+        seeds=seeds,
+        models=models,
+        axis=axis,
+        policies=policies,
+        ids=ids,
+    )
     if frozen:
         checks = json.loads((ROOT / frozen / "checks.json").read_text())
         for d in records:
@@ -222,6 +266,20 @@ def report(
             ):
                 raise ValueError("Frozen certificate scenario mismatch")
             d["proof"] = row["proof"]
+    folder = ROOT / (out or names[-1])
+    manifest = folder / "inputs.json"
+    result = folder / "summary.json"
+    if validation_panel:
+        inputs.update(
+            validation_panel=validation_panel,
+            checkpoints=checkpoints,
+            records_sha256=hashlib.sha256(json.dumps(records).encode()).hexdigest(),
+        )
+        if manifest.is_file() and result.is_file():
+            saved = json.loads(manifest.read_text())
+            digest = saved.pop("summary_sha256", None)
+            if saved == inputs and digest == fingerprint(result):
+                return json.loads(result.read_text())
     refs = {(d["case_id"], d["method"]): d for d in records if d["key"] == reference}
     for d in records:
         proofs[d["case_id"]] = d["proof"]
@@ -302,28 +360,27 @@ def report(
             " ".join(f"{100 * row[v]:.2f}" for v in ["macro", "bust", "worst", "p10"]),
         )
     if detail:
-        folder = ROOT / (out or names[-1])
         if out:
-            folder.mkdir(parents=True, exist_ok=False)
+            folder.mkdir(parents=True, exist_ok=bool(validation_panel))
         (folder / "evidence.json").write_text(json.dumps(proofs, indent=2))
-        (folder / "inputs.json").write_text(
-            json.dumps(dict(names=names, reference=reference, frozen=frozen, **filters))
-        )
         with (folder / "losses.csv").open("w", newline="") as f:
             w = csv.writer(f)
             w.writerow(
                 ["case", "method", "model", "seed", "failure", "first_divergence_zero_based"]
             )
             w.writerows(losses)
-        (folder / "summary.json").write_text(json.dumps(summary, indent=2))
         with (folder / "cases.csv").open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(detail[0]))
             w.writeheader()
             w.writerows(detail)
+        result.write_text(json.dumps(summary, indent=2))
+        if validation_panel:
+            inputs["summary_sha256"] = fingerprint(result)
+        manifest.write_text(json.dumps(inputs))
     return summary
 
 
-if __name__ == "__main__":
+def parser():
     p = argparse.ArgumentParser()
     p.add_argument("names", nargs="+")
     p.add_argument("--out")
@@ -334,4 +391,9 @@ if __name__ == "__main__":
     p.add_argument("--axis")
     p.add_argument("--policies", nargs="+", help="Explicit search method@checkpoint pairs")
     p.add_argument("--ids", type=int, nargs="+")
-    report(**vars(p.parse_args()))
+    p.add_argument("--validation-panel", help="Validate current checkpoints and panel before reuse")
+    return p
+
+
+if __name__ == "__main__":
+    report(**vars(parser().parse_args()))
