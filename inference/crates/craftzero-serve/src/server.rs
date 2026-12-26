@@ -100,20 +100,10 @@ async fn advise_handler(
     }
 
     let r_in = req.recipe.to_input();
-    let stats = CrafterStats {
-        craftsmanship: req.stats.craftsmanship,
-        control: req.stats.control,
-        cp: req.stats.cp,
-        level: req.stats.level,
-        specialist: req.stats.specialist,
-        delineations: if req.stats.specialist { 3 } else { 0 },
-        manipulation: req.stats.manipulation,
-        splendorous_buff: req.stats.splendorous_buff,
-    };
     let (ctx, match_info) = build_context(
         &state.catalog,
         &r_in,
-        stats,
+        CrafterStats::from(&req.stats),
         req.starting_quality,
         req.target_quality,
     );
@@ -187,6 +177,7 @@ async fn advise_handler(
         elapsed_ms: out.elapsed_ms,
         can_finish: out.can_finish,
         sims: out.sims,
+        sims_executed: out.sims_executed,
         value_mode: out.value_mode.to_string(),
         heads: out.heads.map(|h| HeadValuesResp {
             value: h.value,

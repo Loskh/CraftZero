@@ -7,7 +7,7 @@ import numpy as np
 from craftzero.model.evaluator import masked_softmax
 from craftzero.search.config import SearchConfig
 from craftzero.search.low_gear import O1OracleMetricsCache
-from craftzero.search.mcts import StochasticMCTS
+from craftzero.search.mcts import StochasticMCTS, _halving_rounds
 from craftzero.search.mpc import MidstateContinuationOracle, MPCConfig
 from craftzero.sim.constants import NUM_ACTIONS, Action, Condition
 from craftzero.sim.recipe import CrafterStats, RecipeSpec, SimContext
@@ -27,6 +27,38 @@ class _DummyEvaluator:
 def _ctx():
     r = RecipeSpec("t", 690, 2000, 4000, 70, 170, 150, 90, 75, conditions_flag=15)
     return SimContext.create(r, CrafterStats(5000, 4500, 600, 100, False))
+
+
+def test_halving_rounds_spend_exactly_the_requested_budget():
+    assert list(_halving_rounds(12, 192)) == [(12, 64), (6, 64), (3, 64)]
+    assert list(_halving_rounds(8, 9)) == [(8, 8), (4, 1)]
+    for limit in range(1, NUM_ACTIONS + 1):
+        for budget in range(1, 2049):
+            width = min(limit, budget)
+            remaining = budget
+            for count, size in _halving_rounds(limit, budget):
+                assert count == width and 0 < size <= remaining
+                width //= 2
+                remaining -= size
+            assert remaining == 0
+
+
+def test_simulations_count_only_new_root_visits():
+    ctx = _ctx()
+    state = SimState.initial(ctx)
+    rng = np.random.default_rng(42)
+    for budget, limit in ((1, 8), (9, 8), (13, 7), (192, 12), (512, 12), (2048, 12)):
+        cfg = SearchConfig(num_simulations=budget, gumbel_max_considered=limit, eval_batch_size=7)
+        mcts = StochasticMCTS(ctx, _DummyEvaluator(), cfg)
+        visits = 0
+        for _ in range(2):
+            result = mcts.search(state, rng, temperature=0.0, add_noise=False)
+            current = sum(child.visit_count for child in mcts.root.children.values())
+            assert current - visits == result.sims_executed == budget
+            visits = current
+
+    forced = StochasticMCTS(ctx, _DummyEvaluator(), allowed_actions=(Action.BASIC_SYNTHESIS,))
+    assert forced.search(state, rng).sims_executed == 0
 
 
 def test_track1_low_q_scaling_and_high_q_guard():

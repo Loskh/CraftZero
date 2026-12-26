@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -56,6 +56,18 @@ class SearchResult:
     sims_executed: int = 0
     tt_hits: int = 0
     tree_reused: bool = False
+
+
+def _halving_rounds(limit: int, remaining: int) -> Iterator[tuple[int, int]]:
+    """Yield the candidate count and simulation budget for each round."""
+    width = max(1, min(limit, remaining))
+    while remaining > 0:
+        # Floor halving takes floor(log2(width)) rounds, including the final comparison.
+        rounds = max(1, width.bit_length() - 1)
+        budget = min(remaining, max(width, remaining // rounds))
+        yield width, budget
+        remaining -= budget
+        width //= 2
 
 
 class StochasticMCTS:
@@ -632,39 +644,15 @@ class StochasticMCTS:
         else:
             gumbel = np.zeros(NUM_ACTIONS, dtype=np.float64)
 
-        m = min(self.config.gumbel_max_considered, len(legal_indices))
+        limit = min(self.config.gumbel_max_considered, len(legal_indices))
         scores_init = gumbel[legal_indices] + log_priors[legal_indices]
-        top_order = np.argsort(-scores_init)[:m]
-        candidates = [int(legal_indices[i]) for i in top_order]
+        candidates = [int(legal_indices[i]) for i in np.argsort(-scores_init, kind="stable")]
+        bs = max(1, self.config.eval_batch_size)
 
-        total_sims = max(len(candidates), self.config.num_simulations)
-        num_rounds = max(1, math.ceil(math.log2(max(2, len(candidates)))))
-        sims_remaining = total_sims
-
-        for r_idx in range(num_rounds):
-            if len(candidates) <= 1 or sims_remaining <= 0:
-                break
-            rounds_left = num_rounds - r_idx
-            round_budget = max(len(candidates), sims_remaining // rounds_left)
-            round_budget = min(round_budget, sims_remaining)
-            per_cand = max(1, round_budget // len(candidates))
-            extra = round_budget - per_cand * len(candidates)
-
-            action_schedule: list[int] = []
-            max_reps = per_cand + (1 if extra > 0 else 0)
-            for rep in range(max_reps):
-                for idx_c, a in enumerate(candidates):
-                    reps = per_cand + (1 if idx_c < extra else 0)
-                    if rep < reps:
-                        action_schedule.append(a)
-
-            bs = max(1, self.config.eval_batch_size)
-            for start in range(0, len(action_schedule), bs):
-                chunk = action_schedule[start : start + bs]
-                self._simulate_batch(root, chunk, root.priors, rng, len(chunk))
-            sims_remaining -= len(action_schedule)
-
-            if len(candidates) > 1 and r_idx < num_rounds - 1:
+        for index, (width, budget) in enumerate(
+            _halving_rounds(limit, self.config.num_simulations)
+        ):
+            if index > 0:
                 max_n = max((root.children[a].visit_count if a in root.children else 0) for a in candidates)
                 cand_q = np.array(
                     [
@@ -681,9 +669,13 @@ class StochasticMCTS:
                 ref_q = np.array(visited_qs, dtype=np.float64) if visited_qs else cand_q
                 sig_q = self._sigma_q(cand_q, max_n, ref_q=ref_q)
                 cand_scores = gumbel[candidates] + log_priors[candidates] + sig_q
-                keep = max(1, len(candidates) // 2)
-                keep_order = np.argsort(-cand_scores)[:keep]
-                candidates = [candidates[i] for i in keep_order]
+                candidates = [candidates[i] for i in np.argsort(-cand_scores, kind="stable")]
+
+            candidates = candidates[:width]
+            schedule = [candidates[i % width] for i in range(budget)]
+            for start in range(0, budget, bs):
+                chunk = schedule[start : start + bs]
+                self._simulate_batch(root, chunk, root.priors, rng, len(chunk))
 
         # Build Completed-Q improved policy over ALL legal actions
         visited_prob_sum = 0.0

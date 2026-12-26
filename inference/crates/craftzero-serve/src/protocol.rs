@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use craftzero_core::{Action, ALL_ACTIONS, Condition, RecipeInput, SimState};
+use craftzero_core::{ALL_ACTIONS, Action, Condition, CrafterStats, RecipeInput, SimState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -76,6 +76,22 @@ pub struct StatsPayload {
     pub splendorous_buff: bool,
     #[serde(default)]
     pub specialist: bool,
+}
+
+impl From<&StatsPayload> for CrafterStats {
+    fn from(stats: &StatsPayload) -> Self {
+        Self {
+            craftsmanship: stats.craftsmanship,
+            control: stats.control,
+            cp: stats.cp,
+            level: stats.level,
+            specialist: stats.specialist,
+            manipulation: stats.manipulation,
+            splendorous_buff: stats.splendorous_buff,
+            // Feature 67 uses the training default of three delineations for all crafters.
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -296,6 +312,7 @@ pub struct AdviseResponse {
     pub elapsed_ms: f64,
     pub can_finish: bool,
     pub sims: usize,
+    pub sims_executed: usize,
     pub value_mode: String,
     pub heads: Option<HeadValuesResp>,
     pub candidates: Vec<CandidateInfoResp>,
@@ -389,4 +406,52 @@ pub fn round_probs_map(dist: &[(Condition, f64)]) -> BTreeMap<String, f64> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craftzero_core::{
+        RaphaelCatalog, ScenarioOracle, build_context, encode_state, is_action_legal,
+    };
+
+    #[test]
+    fn non_specialist_request_matches_training_features() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            request: AdviseRequest,
+            features: Vec<f32>,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/non_specialist.json"
+        ))
+        .unwrap();
+        let mut req = fixture.request;
+        req.validate().unwrap();
+        let (ctx, _) = build_context(
+            RaphaelCatalog::global_embedded(),
+            &req.recipe.to_input(),
+            CrafterStats::from(&req.stats),
+            req.starting_quality,
+            req.target_quality,
+        );
+        let mut state = req.state.to_sim_state();
+        let oracle = ScenarioOracle::new(ctx.clone(), 0.001, 1).unwrap();
+        let features = encode_state(&state, &ctx, Some(oracle.query_metrics(&state)));
+        assert_eq!(features.as_slice(), fixture.features);
+        assert_eq!(features[67], 1.0);
+        req.stats.specialist = true;
+        let mut specialist = ctx.clone();
+        specialist.stats = CrafterStats::from(&req.stats);
+        for action in [
+            Action::HeartAndSoul,
+            Action::CarefulObservation,
+            Action::QuickInnovation,
+        ] {
+            assert!(!is_action_legal(&state, &ctx, action, false));
+            assert!(is_action_legal(&state, &specialist, action, false));
+        }
+        state.careful_obs_used = 1;
+        assert_eq!(encode_state(&state, &specialist, None)[67], 2.0 / 3.0);
+    }
 }

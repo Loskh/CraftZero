@@ -51,6 +51,22 @@ pub struct SearchResult {
     pub tree_reused: bool,
 }
 
+/// Candidate count and simulation budget for each round of floor halving.
+fn halving_rounds(limit: usize, mut remaining: usize) -> impl Iterator<Item = (usize, usize)> {
+    let mut width = limit.min(remaining).max(1);
+    std::iter::from_fn(move || {
+        if remaining == 0 {
+            return None;
+        }
+        let rounds = width.ilog2().max(1) as usize;
+        let budget = (remaining / rounds).max(width).min(remaining);
+        let round = (width, budget);
+        remaining -= budget;
+        width /= 2;
+        Some(round)
+    })
+}
+
 pub struct StochasticMCTS {
     pub ctx: SimContext,
     pub config: SearchConfig,
@@ -767,48 +783,19 @@ impl StochasticMCTS {
             }
         }
 
-        let m = self.config.gumbel_max_considered.min(legal_actions.len());
+        let limit = self.config.gumbel_max_considered.min(legal_actions.len());
         let mut candidates = legal_actions.clone();
         candidates.sort_by(|&a, &b| {
             let sa = gumbel[a as usize] + log_priors[a as usize];
             let sb = gumbel[b as usize] + log_priors[b as usize];
             sb.total_cmp(&sa)
         });
-        candidates.truncate(m);
-
-        let total_sims = self.config.num_simulations.max(candidates.len());
-        let num_rounds = ((candidates.len().max(2) as f64).log2().ceil() as usize).max(1);
-        let mut sims_remaining = total_sims;
         let bs = self.config.eval_batch_size.max(1);
 
-        for r_idx in 0..num_rounds {
-            if candidates.len() <= 1 || sims_remaining == 0 {
-                break;
-            }
-            let rounds_left = num_rounds - r_idx;
-            let round_budget = (sims_remaining / rounds_left)
-                .max(candidates.len())
-                .min(sims_remaining);
-            let per_cand = (round_budget / candidates.len()).max(1);
-            let extra = round_budget - per_cand * candidates.len();
-
-            let mut schedule = Vec::with_capacity(round_budget);
-            let max_reps = per_cand + usize::from(extra > 0);
-            for rep in 0..max_reps {
-                for (idx_c, &a) in candidates.iter().enumerate() {
-                    let reps = per_cand + usize::from(idx_c < extra);
-                    if rep < reps {
-                        schedule.push(a);
-                    }
-                }
-            }
-
-            for chunk in schedule.chunks(bs) {
-                self.simulate_batch(root_id, chunk, &root_priors, oracle, backend);
-            }
-            sims_remaining = sims_remaining.saturating_sub(schedule.len());
-
-            if candidates.len() > 1 && r_idx + 1 < num_rounds {
+        for (index, (width, budget)) in
+            halving_rounds(limit, self.config.num_simulations).enumerate()
+        {
+            if index > 0 {
                 let root = &self.arena.decisions[root_id];
                 let max_n = candidates
                     .iter()
@@ -855,8 +842,13 @@ impl StochasticMCTS {
                     })
                     .collect();
                 scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-                let keep = (candidates.len() / 2).max(1);
-                candidates = scored.into_iter().take(keep).map(|(a, _)| a).collect();
+                candidates = scored.into_iter().map(|(a, _)| a).collect();
+            }
+
+            candidates.truncate(width);
+            let schedule: Vec<_> = candidates.iter().copied().cycle().take(budget).collect();
+            for chunk in schedule.chunks(bs) {
+                self.simulate_batch(root_id, chunk, &root_priors, oracle, backend);
             }
         }
 
@@ -955,6 +947,30 @@ impl StochasticMCTS {
             sims_executed: self.last_sims_executed,
             tt_hits: self.last_tt_hits,
             tree_reused: self.last_tree_reused,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halving_rounds_spend_exactly_the_requested_budget() {
+        assert!(halving_rounds(12, 192).eq([(12, 64), (6, 64), (3, 64)]));
+        assert!(halving_rounds(8, 9).eq([(8, 8), (4, 1)]));
+        for limit in 1..=NUM_ACTIONS {
+            for budget in 1..=2048 {
+                let mut width = limit.min(budget);
+                let mut remaining = budget;
+                for (count, size) in halving_rounds(limit, budget) {
+                    assert_eq!(count, width);
+                    assert!((1..=remaining).contains(&size));
+                    width /= 2;
+                    remaining -= size;
+                }
+                assert_eq!(remaining, 0);
+            }
         }
     }
 }

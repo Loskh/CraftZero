@@ -1,19 +1,24 @@
 import json
 from dataclasses import asdict
+from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 from fastapi.testclient import TestClient
 
 from craftzero import serve
 from craftzero.cli.main import build_parser
 from craftzero.model.network import CraftResNetMLP, NetworkConfig
+from craftzero.search.low_gear import O1OracleMetricsCache
+from craftzero.search.mpc import MidstateContinuationOracle, MPCConfig
 from craftzero.sim.conditions import VERSION as RULES_VERSION
 from craftzero.sim.constants import Action, ComboState, Condition
 from craftzero.sim.recipe import CrafterStats, SimContext
-from craftzero.sim.rules import apply_observed_transition
+from craftzero.sim.rules import apply_observed_transition, is_action_legal
 from craftzero.sim.state import SimState
 from craftzero.v4 import handoff as handoff_mod
-from craftzero.v4.identity import catalog
+from craftzero.v4.encoding import encode
+from craftzero.v4.identity import catalog, context
 
 
 def _tiny_ckpt(tmp_path, name="tiny_v4.pt", extra_meta=None):
@@ -21,6 +26,22 @@ def _tiny_ckpt(tmp_path, name="tiny_v4.pt", extra_meta=None):
     ckpt = tmp_path / name
     model.save_checkpoint(ckpt, extra_meta=extra_meta or {"training": {"name": "exit44_test"}, "epoch": 4})
     return ckpt
+
+
+def test_non_specialist_request_matches_training_features():
+    path = Path(__file__).parent / "fixtures" / "non_specialist.json"
+    fixture = json.loads(path.read_text(encoding="utf-8"))
+    req = serve.AdviseRequest.model_validate(fixture["request"])
+    ctx = context(req)
+    state = SimState(**req.state.model_dump())
+    with MidstateContinuationOracle(MPCConfig(threads=1, use_adversarial=False)) as oracle:
+        oracle.prepare_scenario(ctx)
+        metrics = O1OracleMetricsCache(oracle).query_metrics(state, ctx)
+        features = encode(state, ctx, metrics)
+    np.testing.assert_array_equal(features, np.asarray(fixture["features"], dtype=np.float32))
+    assert features[67] == 1
+    for action in (Action.HEART_AND_SOUL, Action.CAREFUL_OBSERVATION, Action.QUICK_INNOVATION):
+        assert not is_action_legal(state, ctx, action)
 
 
 def test_advise_separates_quality_targets_and_specialist_settings(monkeypatch, tmp_path):
@@ -51,6 +72,7 @@ def test_advise_separates_quality_targets_and_specialist_settings(monkeypatch, t
     response = advise(req)
     assert response.action == "BasicSynthesis"
     assert response.sims == 0
+    assert response.sims_executed == 0
     with TestClient(app, raise_server_exceptions=False) as client:
         assert client.post("/advise", json={}).status_code == 422
         oracle.prepare_scenario.side_effect = RuntimeError("solver failed")
@@ -173,6 +195,7 @@ def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
     with TestClient(app) as client:
         r0 = client.post("/advise", json=_payload(s0, state_source="readback"))
         assert r0.status_code == 200
+        assert r0.json()["sims_executed"] == r0.json()["sims"] == 16
         a0 = serve._resolve_action_name(r0.json()["action"])
         assert a0 is not None
 
@@ -184,12 +207,27 @@ def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
         s1 = apply_observed_transition(s0, ctx, a0, True, Condition.NORMAL)
         r1 = client.post("/advise", json=_payload(s1, state_source="prediction", observed_action=r0.json()["action"]))
         assert r1.status_code == 200
+        assert r1.json()["sims_executed"] == 16
 
         s2 = SimState(step=2, progress=1000, quality=5000, durability=60, cp=400, condition=0)
         r2 = client.post("/advise", json=_payload(s2, state_source="readback"))
         assert r2.status_code == 200
         assert r2.json()["meta"]["decision_source"] == "mpc_handoff"
+        assert r2.json()["sims_executed"] == 0
         assert r2.json()["action"] == "Observe"
+
+        forced = SimState(
+            step=30,
+            progress=spec.progress - 1,
+            quality=0,
+            durability=5,
+            cp=0,
+            condition=0,
+            trained_perfection_used=True,
+        )
+        single = client.post("/advise", json=_payload(forced, state_source="preview")).json()
+        assert single["meta"]["decision_source"] == "search"
+        assert single["sims"] == 16 and single["sims_executed"] == 0
 
     records = [
         json.loads(line)

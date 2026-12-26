@@ -616,6 +616,8 @@ struct SeedResult {
     bust: bool,
     lost_guar: bool,
     steps: i32,
+    searches: usize,
+    sims_executed: usize,
     latencies_ms: Vec<f64>,
 }
 
@@ -624,6 +626,8 @@ struct CaseMetrics {
     bust: f64,
     lost_guar: usize,
     steps: f64,
+    searches: usize,
+    sims_executed: usize,
     uncontended_lat_ms: Vec<f64>,
     wall_s: f64,
 }
@@ -657,6 +661,8 @@ fn run_single_seed(
     let mut latencies = Vec::with_capacity(40);
     let mut prev_act: Option<Action> = None;
     let mut guaranteed = had_opening;
+    let mut searches = 0;
+    let mut sims_executed = 0;
 
     while !state.is_terminal(env_ctx) && state.step < env_ctx.max_steps {
         let t0 = Instant::now();
@@ -673,8 +679,10 @@ fn run_single_seed(
             if !mcts.advance_root_any(state, prev_act, None, true) {
                 mcts.reset();
             }
-            mcts.search(state, worker_oracle, mlp, &mut rng, 0.0, false)
-                .action
+            let result = mcts.search(state, worker_oracle, mlp, &mut rng, 0.0, false);
+            searches += 1;
+            sims_executed += result.sims_executed;
+            result.action
         };
         latencies.push(t0.elapsed().as_secs_f64() * 1000.0);
 
@@ -684,6 +692,8 @@ fn run_single_seed(
                 bust: true,
                 lost_guar: guaranteed,
                 steps: state.step,
+                searches,
+                sims_executed,
                 latencies_ms: latencies,
             };
         }
@@ -716,6 +726,8 @@ fn run_single_seed(
         bust,
         lost_guar: guaranteed && !success,
         steps: state.step,
+        searches,
+        sims_executed,
         latencies_ms: latencies,
     }
 }
@@ -811,6 +823,8 @@ fn run_val7x_case_sims(
         bust,
         lost_guar,
         steps,
+        searches: results.iter().map(|r| r.searches).sum(),
+        sims_executed: results.iter().map(|r| r.sims_executed).sum(),
         uncontended_lat_ms,
         wall_s: t_sims.elapsed().as_secs_f64(),
     }
@@ -822,6 +836,8 @@ struct SimsAggregate {
     total_bust: f64,
     total_lost_guar: usize,
     total_steps: f64,
+    searches: usize,
+    sims_executed: usize,
     uncontended_lat: Vec<f64>,
     wall_s: f64,
 }
@@ -893,12 +909,20 @@ fn run_val7x(
                 sims,
                 serial_lat_seeds,
             );
-            summary_parts.push(format!("{sims}:{:.1}%({:.1}s)", m.hq * 100.0, m.wall_s));
+            summary_parts.push(format!(
+                "budget={sims} {:.1}%({:.1}s) searches={} sims_executed={}",
+                m.hq * 100.0,
+                m.wall_s,
+                m.searches,
+                m.sims_executed
+            ));
             let agg = &mut aggs[s_idx];
             agg.by_axis.entry(case.axis.clone()).or_default().push(m.hq);
             agg.total_bust += m.bust;
             agg.total_lost_guar += m.lost_guar;
             agg.total_steps += m.steps;
+            agg.searches += m.searches;
+            agg.sims_executed += m.sims_executed;
             agg.uncontended_lat.extend(m.uncontended_lat_ms);
             agg.wall_s += m.wall_s;
         }
@@ -934,7 +958,9 @@ fn run_val7x(
             .map(|(k, v)| format!("{k}={:.2}%", v * 100.0))
             .collect();
         println!(
-            "sims={sims:>4} | macro={:.2}% ({}) | bust={:.2}% | lost_guar={} | steps={:.2} | lat_1t p50={:.2}ms p95={:.2}ms p99={:.2}ms | wall={:.1}s",
+            "budget={sims:>4} | searches={} | sims_executed={} | macro={:.2}% ({}) | bust={:.2}% | lost_guar={} | steps={:.2} | lat_1t p50={:.2}ms p95={:.2}ms p99={:.2}ms | wall={:.1}s",
+            agg.searches,
+            agg.sims_executed,
             macro_hq * 100.0,
             axis_str.join(" "),
             (agg.total_bust / n_cases) * 100.0,
