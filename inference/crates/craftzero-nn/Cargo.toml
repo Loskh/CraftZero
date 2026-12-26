@@ -1,0 +1,16 @@
+[package]
+name = "craftzero-nn"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftzero-core = { workspace = true }
+safetensors = { workspace = true }
+gemm = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }

@@ -1,0 +1,9 @@
+{
+  "name": "craftzero-oracle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ffxiv-teamcraft/simulator": "3.7.3"
+  }
+}

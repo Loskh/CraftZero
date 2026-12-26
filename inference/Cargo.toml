@@ -1,0 +1,58 @@
+[workspace]
+members = [
+    "crates/raphael-sim",
+    "crates/raphael-solver",
+    "crates/craftzero-core",
+    "crates/craftzero-nn",
+    "crates/craftzero-search",
+    "crates/craftzero-serve",
+    "crates/craftzero-bench",
+    "crates/craftzero-ffi",
+]
+resolver = "2"
+
+[workspace.lints]
+clippy.assigning_clones = "warn"
+clippy.single_char_pattern = "warn"
+clippy.return_self_not_must_use = "warn"
+clippy.format_push_string = "warn"
+clippy.ref_option = "warn"
+clippy.default_trait_access = "warn"
+clippy.explicit_iter_loop = "warn"
+clippy.unnecessary_semicolon = "warn"
+clippy.redundant_closure_for_method_calls = "warn"
+clippy.use_self = "warn"
+
+[workspace.dependencies]
+raphael-sim = { path = "crates/raphael-sim" }
+raphael-solver = { path = "crates/raphael-solver" }
+craftzero-core = { path = "crates/craftzero-core" }
+craftzero-nn = { path = "crates/craftzero-nn" }
+craftzero-search = { path = "crates/craftzero-search" }
+rayon = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = { version = "0.4", features = ["std"] }
+web-time = "1.1.0"
+rustc-hash = "2.1.1"
+flate2 = "1.0"
+lru = "0.12"
+safetensors = "0.5"
+gemm = "0.18"
+sha2 = "0.10"
+rand = "0.9"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+overflow-checks = false
+
+[profile.test]
+opt-level = 3
+lto = "thin"
+overflow-checks = true

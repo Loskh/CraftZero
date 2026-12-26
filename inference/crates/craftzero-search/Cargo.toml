@@ -1,0 +1,15 @@
+[package]
+name = "craftzero-search"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftzero-core = { workspace = true }
+craftzero-nn = { workspace = true }
+lru = { workspace = true }
+rand = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }

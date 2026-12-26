@@ -1,0 +1,18 @@
+[package]
+name = "craftzero-ffi"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "craftzero_solver"
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+craftzero-core = { workspace = true }
+raphael-sim = { workspace = true }
+raphael-solver = { workspace = true }
+rayon = { workspace = true }
+rustc-hash = { workspace = true }

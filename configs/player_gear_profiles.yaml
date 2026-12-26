@@ -1,0 +1,132 @@
+# 7.x real player gear profiles, consumables, starting quality, and condition-prob DR.
+# Sources:
+#   - Live FFXIV item & materia data via https://data.xivgear.app/Items?job=CRP,
+#     https://data.xivgear.app/Materia, XIVAPI v2 BaseParam/ItemLevel, and
+#     GarlandTools attr_max verification (Lv100 base CP = 180, zero overmelds).
+#   - Overmelded/BiS tiers: docs/player-gear-profiles-7x.md & raphael-data/data/{meals,potions}.rs
+#
+# Casual no-overmeld tiers added (unmelded + scrip + safe_slots = 48% total weight):
+#   - p70_scrip      (4728/4288/533): Millrise i700 Orange Scrip 6pc (MH + left, 0 slots)
+#                                     + Ra'Kaznar i690 HQ OH + Black Star i690 HQ right, bare.
+#   - p70_safe_slots (4760/4405/580): Full i690 HQ crafted, 17 safe slots only (0 overmelds):
+#                                     4x Competence XII (+33), 8x Command XII (+23),
+#                                     3x Cunning XII (+11), 2x Cunning XI (cap +7 on rings).
+#   - p71_scrip      (5078/4521/534): Innovator's i720 Orange Scrip (MH/OH/left)
+#                                     + Black Star i690 HQ right, bare (non-overmeldable).
+#   - p71_safe_slots (5210/4705/581): Everseeker's i720 HQ (MH/OH/left)
+#                                     + Black Star i690 HQ right, 17 safe slots only (0 overmelds):
+#                                     4x Competence XII, 8x Command XII, 3x Cunning XII,
+#                                     2x Cunning XI (cap +7 on rings).
+#   - p73_scrip      (5404/4808/550): Full 12pc Star Tech i750 Orange Scrip OR i750 HQ,
+#                                     bare (0 materia melded).
+#   - p73_safe_slots (5536/4992/599): Full 12pc Star Tech i750 Orange Scrip OR Gold Thumb's +
+#                                     Crested i750 HQ, 17 guaranteed safe slots only (0 overmelds):
+#                                     4x Competence XII, 8x Command XII, 3x Cunning XII,
+#                                     2x Cunning XI (cap +8 on rings).
+#                                     Note: Star Tech and i750 HQ share identical base stats and
+#                                     17 guaranteed safe slots; only i750 HQ allows overmelding.
+
+# Exact FF14 formula per stat: bonus = min(floor(base * pct), cap)
+meals:
+  allipebre_hq:
+    id: 46253
+    ctrl_pct: 0.05
+    ctrl_cap: 115
+    cp_pct: 0.26
+    cp_cap: 100
+  ceviche_hq:
+    id: 44842
+    cms_pct: 0.05
+    cms_cap: 150
+    cp_pct: 0.26
+    cp_cap: 96
+  rroneek_hq:
+    id: 44091
+    ctrl_pct: 0.05
+    ctrl_cap: 97
+    cp_pct: 0.26
+    cp_cap: 92
+  salmon_jerky_hq:
+    id: 44077
+    cms_pct: 0.05
+    cms_cap: 98
+    ctrl_pct: 0.09
+    ctrl_cap: 215
+  gateau_hq:
+    id: 44088
+    cms_pct: 0.09
+    cms_cap: 240
+    cp_pct: 0.10
+    cp_cap: 38
+
+potions:
+  cunning_hq:
+    id: 44169
+    cp_pct: 0.06
+    cp_cap: 27
+  commanding_hq:
+    id: 44168
+    ctrl_pct: 0.03
+    ctrl_cap: 63
+  competent_hq:
+    id: 44167
+    cms_pct: 0.03
+    cms_cap: 63
+
+specialist_bonus:
+  cms: 20
+  ctrl: 20
+  cp: 15
+
+# Weights sum to 1.00 (casual no-overmeld unmelded+scrip+safe_slots = 0.48, overmelded = 0.52)
+base_profiles:
+  - { id: p70_unmelded,    patch: "7.0",  cms: 4050, ctrl: 3850, cp: 510, weight: 0.04, tier: unmelded,   label: "690（入门白板）" }
+  - { id: p70_scrip,       patch: "7.0",  cms: 4728, ctrl: 4288, cp: 533, weight: 0.05, tier: scrip,      label: "690/700（0魔晶石）" }
+  - { id: p70_safe_slots,  patch: "7.0",  cms: 4760, ctrl: 4405, cp: 580, weight: 0.06, tier: safe_slots, label: "690（0禁断）" }
+  - { id: p70_budget,      patch: "7.05", cms: 4745, ctrl: 4425, cp: 628, weight: 0.03, tier: budget,     label: "690（低成本禁断）" }
+  - { id: p70_bis,         patch: "7.05", cms: 4782, ctrl: 4809, cp: 629, weight: 0.03, tier: bis,        label: "690（满禁断BiS）" }
+  - { id: p71_unmelded,    patch: "7.1",  cms: 4350, ctrl: 3950, cp: 520, weight: 0.04, tier: unmelded,   label: "720（入门白板）" }
+  - { id: p71_scrip,       patch: "7.1",  cms: 5078, ctrl: 4521, cp: 534, weight: 0.06, tier: scrip,      label: "720（0魔晶石）" }
+  - { id: p71_safe_slots,  patch: "7.1",  cms: 5210, ctrl: 4705, cp: 581, weight: 0.06, tier: safe_slots, label: "720（0禁断）" }
+  - { id: p71_budget,      patch: "7.1",  cms: 4785, ctrl: 4460, cp: 629, weight: 0.03, tier: budget,     label: "720（低成本禁断）" }
+  - { id: p71_bis,         patch: "7.1",  cms: 5255, ctrl: 5115, cp: 618, weight: 0.03, tier: bis,        label: "720（满禁断BiS）" }
+  - { id: p72_budget,      patch: "7.2",  cms: 5380, ctrl: 4678, cp: 630, weight: 0.05, tier: budget,     label: "720（7.2低成本禁断）" }
+  - { id: p72_mid,         patch: "7.2",  cms: 5425, ctrl: 5098, cp: 628, weight: 0.05, tier: mid,        label: "720（7.2中配禁断）" }
+  - { id: p73_unmelded,    patch: "7.3",  cms: 4580, ctrl: 4320, cp: 565, weight: 0.04, tier: unmelded,   label: "690以下（旧占位）" }
+  - { id: p73_scrip,       patch: "7.3",  cms: 5404, ctrl: 4808, cp: 550, weight: 0.06, tier: scrip,      label: "750（0魔晶石）" }
+  - { id: p73_safe_slots,  patch: "7.3",  cms: 5536, ctrl: 4992, cp: 599, weight: 0.07, tier: safe_slots, label: "750（0禁断）" }
+  - { id: p73_budget_74,   patch: "7.3",  cms: 5625, ctrl: 5085, cp: 628, weight: 0.06, tier: budget,     label: "750（低成本禁断）" }
+  - { id: p73_mid_tc,      patch: "7.3",  cms: 5812, ctrl: 5083, cp: 649, weight: 0.06, tier: mid,        label: "750（中配禁断TC）" }
+  - { id: p73_mid_nga,     patch: "7.3",  cms: 5740, ctrl: 5315, cp: 649, weight: 0.05, tier: mid,        label: "750（中配禁断NGA）" }
+  - { id: p73_bis_tc,      patch: "7.3",  cms: 5811, ctrl: 5461, cp: 649, weight: 0.06, tier: bis,        label: "750（满禁断BiS）" }
+  - { id: p73_bis_cosmic,  patch: "7.3",  cms: 5709, ctrl: 5461, cp: 649, weight: 0.04, tier: bis,        label: "750（宇宙肝武BiS）" }
+  - { id: p74_extreme_cms, patch: "7.4",  cms: 5900, ctrl: 5200, cp: 649, weight: 0.03, tier: extreme,    label: "750+（极端作业）" }
+
+# none + single meal (rroneek_only / allipebre_only) = 0.64 (>= 0.55)
+consumable_combos:
+  - { id: none,              meal: null,         potion: null,       prob: 0.30 }
+  - { id: rroneek_only,      meal: rroneek_hq,   potion: null,       prob: 0.18 }
+  - { id: rroneek_cunning,   meal: rroneek_hq,   potion: cunning_hq, prob: 0.12 }
+  - { id: ceviche_cunning,   meal: ceviche_hq,   potion: cunning_hq, prob: 0.10 }
+  - { id: allipebre_only,    meal: allipebre_hq, potion: null,       prob: 0.16 }
+  - { id: allipebre_cunning, meal: allipebre_hq, potion: cunning_hq, prob: 0.14 }
+
+perturbation:
+  cms_rel_jitter: [-0.04, 0.04]
+  ctrl_rel_jitter: [-0.05, 0.05]
+  cp_abs_jitter: [-20, 15]
+  specialist_prob: 0.55
+
+starting_quality_sampling:
+  regular_recipes:
+    - { ratio: 0.00, prob: 0.55 }
+    - { ratio: 0.25, prob: 0.20 }
+    - { ratio: 0.35, prob: 0.15 }
+    - { ratio: 0.50, prob: 0.10 }
+  expert_recipes:
+    - { ratio: 0.00, prob: 1.00 }
+
+condition_prob_randomization:
+  prob: 0.28
+  mult_range: [0.80, 1.20]
+  min_normal_prob: 0.05

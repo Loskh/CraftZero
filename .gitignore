@@ -1,0 +1,40 @@
+# Build / runtime artifacts
+target/
+inference/target/
+dist/
+build/
+cache/
+runs/
+logs/
+*.czcache
+*.czcache.tmp*
+*.profraw
+*.profdata
+
+# Model weights & datasets
+*.safetensors
+*.pt
+*.pth
+*.npz
+*.onnx
+
+# Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Misc
+scratch/
+.DS_Store
+tests/oracle/node_modules/
+tests/oracle/package-lock.json
