@@ -227,21 +227,20 @@ body:not(.locked)::after {
 }
 
 .cz-skill-name {
-  font-size: 13px;
+  font-size: 19px;
   font-weight: 600;
+  line-height: 1.2;
   letter-spacing: 0.01em;
   color: var(--content-fg);
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
   text-shadow: var(--shadow-text);
 }
 
 .cz-skill-name.idle {
   color: var(--muted-fg);
-  font-size: 12px;
-  font-weight: 400;
+  font-size: 18px;
+  font-weight: 500;
 }
 
 .cz-skill-name.done {
@@ -250,7 +249,7 @@ body:not(.locked)::after {
 
 .cz-skill-name.error {
   color: var(--color-err);
-  font-size: 11px;
+  font-size: 14px;
 }
 
 /* Kagerou sub-header rows */
