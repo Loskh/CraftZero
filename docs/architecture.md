@@ -14,13 +14,13 @@ CraftZero/
 │   │   ├── craftzero-nn/       # NeuralBackend trait + pure-Rust SIMD SafetensorsMlp (gemm)
 │   │   ├── craftzero-search/   # Gumbel SH MCTS, handoff controller, session & LRU caches
 │   │   ├── craftzero-serve/    # Axum HTTP server (/health, /advise), JSONL logger, CLI
-│   │   ├── craftzero-bench/    # Parity & val_7x benchmark harness
+│   │   ├── craftzero-bench/    # val_7x benchmark harness
 │   │   └── craftzero-ffi/      # cdylib (`craftzero_solver`) for Python interop
 │   └── scripts/build_release.ps1
 ├── datagen/            # Python package (PEP 420 namespace `craftzero`)
 ├── training/           # Python package (PEP 420 namespace `craftzero`, `export_weights.py`)
 ├── configs/            # Training/evaluation configuration files
-├── data/               # Shared recipe catalog data
+├── data/               # Shared recipe catalog & val_7x benchmark data
 └── tests/              # Python test suite
 ```
 

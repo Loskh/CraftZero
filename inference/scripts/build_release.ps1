@@ -7,7 +7,6 @@ param(
     [string]$OutDir = "",
     [string]$Model = "",
     [string]$Cases = "",
-    [string]$VectorsDir = "",
     [string[]]$Targets = @("generic", "avx2", "avx512"),
     [switch]$NoPgo,
     [switch]$SkipProfileCollect
@@ -18,8 +17,7 @@ $InferenceRoot = Split-Path -Parent $PSScriptRoot
 $RepoRoot = Split-Path -Parent $InferenceRoot
 if (-not $OutDir) { $OutDir = Join-Path $InferenceRoot "target\dist-bins" }
 if (-not $Model) { $Model = Join-Path $RepoRoot "runs\v4\exit44_soup\exit44_soup.safetensors" }
-if (-not $Cases) { $Cases = Join-Path $RepoRoot "scratch\parity_vectors\val7x_cases.json" }
-if (-not $VectorsDir) { $VectorsDir = Join-Path $RepoRoot "scratch\parity_vectors" }
+if (-not $Cases) { $Cases = Join-Path $RepoRoot "data\val7x_cases.json" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
@@ -74,10 +72,6 @@ if ($UsePgo -and -not $SkipProfileCollect) {
     $benchExe = Join-Path $InferenceRoot "target\release\craftzero-bench.exe"
     if (Test-Path $Model) {
         if ($Test_Cache = Test-Path $CacheDir) { Remove-Item -Recurse -Force $CacheDir }
-        if (Test-Path $VectorsDir) {
-            & $benchExe parity --vectors-dir $VectorsDir --model $Model
-            if ($LASTEXITCODE -ne 0) { throw "PGO parity collection failed" }
-        }
         if (Test-Path $Cases) {
             & $benchExe val7x --cases $Cases --model $Model --seeds 2 --sims 192 --threads 0 --serial-lat-seeds 2
             if ($LASTEXITCODE -ne 0) { throw "PGO val7x collection failed" }
