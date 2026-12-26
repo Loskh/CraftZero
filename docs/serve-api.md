@@ -24,6 +24,8 @@
 
 Returns server readiness, active model metadata, rules version, catalog source, and cache configuration.
 
+After a worker panic, `/health` returns `503` with `status: "unavailable"` until the next valid advice request resets the affected in-memory state.
+
 Example response (`200 OK`):
 
 ```json
@@ -139,11 +141,14 @@ Computes the recommended next crafting action for a given recipe, crafter stats,
 - `material_miracle_remaining_seconds` must be finite and within `[0, 45]`.
 - `material_miracle_available: true` and `material_miracle_remaining_seconds > 0` cannot both be set.
 - `state.condition` must be a valid condition enum ID.
+- `stats.level` must be at least 1 and `state.cp` must be nonnegative.
 - `target_quality` (when set) must be `>= 0`.
 - `sims` (when set) must be in `1..=2048`.
 - `recipe.durability`, `recipe.progress`, `recipe.progress_divider`, and `recipe.quality_divider` must be positive.
 
 ### Response Body (`200 OK`)
+
+Completed crafts, depleted durability, and `state.step >= 80` return `terminal: true`, `action: null`, and `sims: 0`. For terminal states, `can_finish` indicates whether progress reached the recipe requirement.
 
 ```json
 {

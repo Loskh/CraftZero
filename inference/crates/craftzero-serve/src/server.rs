@@ -24,6 +24,9 @@ use crate::protocol::{
     round_probs_map,
 };
 
+#[cfg(test)]
+mod tests;
+
 pub struct AppState {
     pub engine: Mutex<InferenceEngine>,
     pub backend: Arc<dyn NeuralBackend>,
@@ -40,13 +43,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
+async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let (code, status) = if state.engine.is_poisoned() {
+        (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+    } else {
+        (StatusCode::OK, "ok")
+    };
+    let health = HealthResponse {
+        status,
         checkpoint: state.backend.model_info().source_path.clone(),
         model: state.health_model.clone(),
         server: state.health_server.clone(),
-    })
+    };
+    (code, Json(health))
 }
 
 async fn advise_handler(
@@ -137,7 +146,12 @@ async fn advise_handler(
     let sims_opt = req.sims;
 
     let res = tokio::task::spawn_blocking(move || {
-        let mut engine = state_clone.engine.lock().unwrap();
+        let mut engine = state_clone.engine.lock().unwrap_or_else(|err| {
+            let mut engine = err.into_inner();
+            engine.reset();
+            state_clone.engine.clear_poison();
+            engine
+        });
         engine.advise(
             &ctx_clone,
             sim_state,

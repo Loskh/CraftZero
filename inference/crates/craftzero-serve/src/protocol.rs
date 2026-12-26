@@ -227,6 +227,12 @@ impl AdviseRequest {
         if Condition::from_u8(self.state.condition).is_none() {
             return Err(format!("invalid condition: {}", self.state.condition));
         }
+        if self.stats.level == 0 {
+            return Err("stats.level must be >= 1".to_string());
+        }
+        if self.state.cp < 0 {
+            return Err("state.cp must be >= 0".to_string());
+        }
         if let Some(tq) = self.target_quality
             && tq < 0
         {

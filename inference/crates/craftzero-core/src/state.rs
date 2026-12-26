@@ -111,6 +111,12 @@ impl SimState {
 
     #[inline]
     #[must_use]
+    pub const fn is_search_terminal(&self, ctx: &SimContext) -> bool {
+        self.is_terminal(ctx) || self.step >= ctx.max_steps
+    }
+
+    #[inline]
+    #[must_use]
     pub const fn delineations_used(&self) -> i32 {
         (self.heart_and_soul_used as i32)
             + (self.quick_innovation_used as i32)

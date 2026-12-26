@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 
 from craftzero.model.evaluator import masked_softmax
+from craftzero.raphael.midstate_solver import MidstateSolverPool
 from craftzero.search.config import SearchConfig
 from craftzero.search.low_gear import O1OracleMetricsCache
 from craftzero.search.mcts import StochasticMCTS
@@ -12,6 +13,7 @@ from craftzero.search.mpc import MidstateContinuationOracle, MPCConfig
 from craftzero.sim.constants import NUM_ACTIONS, Action, Condition
 from craftzero.sim.recipe import CrafterStats, RecipeSpec, SimContext
 from craftzero.sim.state import SimState
+from craftzero.v4.identity import catalog
 
 
 class _DummyEvaluator:
@@ -71,3 +73,43 @@ def test_hard_bounds_no_false_zero_on_unfinishable_normal():
         s_hopeless = replace(ctx.recipe and s_low, step=ctx.max_steps - 1, quality=0)
         assert cache.hard_bounds(s_hopeless, ctx) == (0.0, 0.0)
         assert Action.BASIC_SYNTHESIS.value == 0
+
+
+def test_heart_and_soul_metrics_are_independent_of_condition_order():
+    stats = CrafterStats(5000, 4500, 120, specialist=True, manipulation=False)
+    ctx = SimContext.create(catalog().to_recipe_spec(36208), stats)
+    normal = SimState(
+        step=30, progress=8000, quality=21000, durability=5, cp=6,
+        trained_perfection_used=True, heart_and_soul_active=True, heart_and_soul_used=True,
+    )
+    malleable = replace(normal, condition=int(Condition.MALLEABLE))
+    with MidstateContinuationOracle(MPCConfig(threads=1)) as oracle:
+        oracle.prepare_scenario(ctx)
+        cache = O1OracleMetricsCache(oracle)
+        for first, second in ((normal, malleable), (malleable, normal)):
+            cache.reset_cache()
+            for state in (first, second, first):
+                expected = (False, 0, 255) if state == normal else (True, 21000, 1)
+                assert cache.query_norm_metrics(state, ctx) == expected
+        cache.reset_cache()
+        good = replace(normal, condition=int(Condition.GOOD))
+        assert cache.query_norm_metrics(good, ctx) == (False, 0, 255)
+
+
+def test_solver_pool_respects_context_limits_in_both_orders():
+    stats = CrafterStats(5000, 4500, 60, specialist=True)
+    ctx = SimContext.create(replace(_ctx().recipe, durability=20), stats)
+    variants = (
+        ctx,
+        replace(ctx, stats=replace(stats, manipulation=False)),
+        replace(ctx, stats=replace(stats, delineations=0)),
+        replace(ctx, max_steps=10),
+    )
+    state = replace(SimState.initial(ctx), step=10, progress=ctx.recipe.progress - 1)
+    for order in (variants, variants[::-1]):
+        with MidstateSolverPool(threads_per_handle=1) as pool:
+            for scenario in order:
+                handle = pool.get_or_create(scenario)
+                assert handle.ctx == scenario
+                assert handle.can_finish(state) == (state.step < scenario.max_steps)
+                assert pool.get_or_create(scenario) is handle

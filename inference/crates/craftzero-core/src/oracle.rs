@@ -1455,6 +1455,7 @@ struct SolverStateKey {
     quality: i32,
     durability: i32,
     cp: i32,
+    condition: u8,
     inner_quiet: u8,
     muscle_memory: u8,
     waste_not: u8,
@@ -1485,6 +1486,7 @@ impl SolverStateKey {
             quality: s.quality,
             durability: s.durability,
             cp: s.cp,
+            condition: s.condition,
             inner_quiet: s.inner_quiet,
             muscle_memory: s.muscle_memory,
             waste_not: s.waste_not,
@@ -1630,8 +1632,14 @@ impl ScenarioOracle {
         if state.durability <= 0 || state.step >= self.ctx.max_steps {
             return (false, 0, 255);
         }
+        // Only the first HS action uses the observed condition.
         let norm_s = with_normal_condition(state);
-        let key = SolverStateKey::from_state(&norm_s, self.ctx.max_steps);
+        let key_state = if state.heart_and_soul_active {
+            state
+        } else {
+            &norm_s
+        };
+        let key = SolverStateKey::from_state(key_state, self.ctx.max_steps);
         if let Some(&cached) = self.metrics_cache.lock().unwrap().get(&key) {
             return cached;
         }
@@ -1659,7 +1667,8 @@ impl ScenarioOracle {
                 if s_after.durability <= 0 || s_after.step >= self.ctx.max_steps {
                     continue;
                 }
-                let (sub_fin, sub_qub, sub_slb) = self.query_norm_metrics(&s_after);
+                let (sub_fin, sub_qub, sub_slb) =
+                    self.query_norm_metrics(&with_normal_condition(&s_after));
                 if sub_fin {
                     best_fin = true;
                     if sub_qub > best_qub {

@@ -145,6 +145,16 @@ impl InferenceEngine {
         }
     }
 
+    /// Discard all mutable inference state after an interrupted request.
+    pub fn reset(&mut self) {
+        for (_, entry) in &self.scenarios {
+            entry.async_probe.cancel();
+        }
+        self.sessions.clear();
+        self.scenarios.clear();
+        self.rng = StdRng::seed_from_u64(0);
+    }
+
     fn get_or_prepare_scenario(&mut self, ctx: &SimContext) -> Result<PreparedScenario, String> {
         let key = ctx.key();
         if let Some(entry) = self.scenarios.get(&key) {
@@ -231,7 +241,7 @@ impl InferenceEngine {
         ));
 
         // 1. Terminal
-        if state.is_terminal(&cached_ctx) {
+        if state.is_search_terminal(&cached_ctx) {
             if !is_preview
                 && let Some(sess) = self.sessions.get_mut(&skey)
             {
@@ -351,7 +361,14 @@ impl InferenceEngine {
             let mut cfg = SearchConfig::for_serve(sims, self.step_penalty);
             cfg.reuse_tree = false;
             let mut mcts = StochasticMCTS::new(cached_ctx.clone(), cfg);
-            mcts.search(state, &oracle, self.backend.as_ref(), &mut self.rng, 0.0, false)
+            mcts.try_search(
+                state,
+                &oracle,
+                self.backend.as_ref(),
+                &mut self.rng,
+                0.0,
+                false,
+            )?
         } else {
             if !self.sessions.contains(&skey) {
                 self.sessions.put(skey.clone(), CraftSession::new());
@@ -412,7 +429,14 @@ impl InferenceEngine {
                 sess.rollback_action = None;
             }
 
-            let res = mcts.search(state, &oracle, self.backend.as_ref(), &mut self.rng, 0.0, false);
+            let res = mcts.try_search(
+                state,
+                &oracle,
+                self.backend.as_ref(),
+                &mut self.rng,
+                0.0,
+                false,
+            )?;
             sess.last_state = Some(state);
             sess.last_action = Some(res.action);
             res

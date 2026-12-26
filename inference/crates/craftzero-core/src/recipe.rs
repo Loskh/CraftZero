@@ -194,6 +194,7 @@ pub struct SimContextKey {
     pub manipulation: bool,
     pub splendorous_buff: bool,
     pub stellar_steady_hand_charges: u8,
+    pub starting_quality: i32,
     pub target_quality: i32,
     pub max_steps: i32,
 }
@@ -302,6 +303,7 @@ impl SimContext {
             manipulation: self.stats.manipulation,
             splendorous_buff: self.stats.splendorous_buff,
             stellar_steady_hand_charges: self.recipe.stellar_steady_hand_charges,
+            starting_quality: self.starting_quality,
             target_quality: self.target_quality,
             max_steps: self.max_steps,
         }

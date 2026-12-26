@@ -83,4 +83,45 @@ mod tests {
         }
         assert!(cur.is_completed(&ctx));
     }
+
+    #[test]
+    fn heart_and_soul_metrics_are_independent_of_condition_order() {
+        let recipe = RaphaelCatalog::global_embedded()
+            .to_recipe_spec(36208, 100)
+            .unwrap();
+        let stats = CrafterStats {
+            cp: 120,
+            specialist: true,
+            manipulation: false,
+            ..CrafterStats::default()
+        };
+        let ctx = SimContext::create(recipe, stats, 0, None, 80);
+        let oracle = ScenarioOracle::new(ctx, 0.001, 1).unwrap();
+        let normal = SimState {
+            step: 30,
+            progress: 8000,
+            quality: 21000,
+            durability: 5,
+            cp: 6,
+            trained_perfection_used: true,
+            heart_and_soul_active: true,
+            heart_and_soul_used: true,
+            ..SimState::default()
+        };
+        let malleable = normal.with_condition(Condition::Malleable as u8);
+        for (first, second) in [(normal, malleable), (malleable, normal)] {
+            let worker = oracle.fork_worker();
+            for state in [first, second, first] {
+                let expected = if state == normal {
+                    (false, 0, 255)
+                } else {
+                    (true, 21000, 1)
+                };
+                assert_eq!(worker.query_norm_metrics(&state), expected);
+            }
+        }
+        // Tricks of the Trade preserves HS on Good, but cannot repeat Good indefinitely.
+        let good = normal.with_condition(Condition::Good as u8);
+        assert_eq!(oracle.query_norm_metrics(&good), (false, 0, 255));
+    }
 }
