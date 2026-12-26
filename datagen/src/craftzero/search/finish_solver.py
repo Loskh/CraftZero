@@ -4,11 +4,12 @@ import ctypes
 import math
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
-from craftzero.sim.constants import NUM_ACTIONS, Action, ComboState, Condition
+from craftzero.sim.constants import NUM_ACTIONS, Action, Condition
 from craftzero.sim.recipe import SimContext
 from craftzero.sim.rules import (
     action_success_rate,
@@ -95,34 +96,17 @@ def _load_rust_lib() -> ctypes.CDLL | None:
         return None
     try:
         lib = ctypes.CDLL(str(dll_path))
-        lib.finish_solver_new.argtypes = [
-            ctypes.c_uint16,
-            ctypes.c_uint16,
-            ctypes.c_uint16,
-            ctypes.c_uint16,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-        ]
-        lib.finish_solver_new.restype = ctypes.c_void_p
+        lib.finish_solver_new_v2.argtypes = [ctypes.c_uint16] * 4 + [ctypes.c_uint8] * 3
+        lib.finish_solver_new_v2.restype = ctypes.c_void_p
         lib.finish_solver_free.argtypes = [ctypes.c_void_p]
         lib.finish_solver_free.restype = None
-        lib.finish_solver_can_reach.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint16,
-            ctypes.c_uint16,
-            ctypes.c_uint16,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-            ctypes.c_uint8,
-        ]
-        lib.finish_solver_can_reach.restype = ctypes.c_uint8
+        lib.finish_solver_can_reach_v2.argtypes = (
+            [ctypes.c_void_p]
+            + [ctypes.c_uint16] * 3
+            + [ctypes.c_uint8] * 9
+            + [ctypes.c_uint32, ctypes.c_uint8]
+        )
+        lib.finish_solver_can_reach_v2.restype = ctypes.c_uint8
         _RUST_LIB = lib
     except Exception:
         _RUST_LIB = None
@@ -137,24 +121,21 @@ class FinishSolver:
         self.target = ctx.recipe.progress
         self.max_dur = ctx.recipe.durability
 
-        self._lb: dict[FinishKey, int] = {}
-        self._ub: dict[FinishKey, int] = {}
-        self._bounded_cache: dict[tuple[FinishKey, int, int], bool] = {}
-        self._fa_cache: dict[tuple[int, int, int, int, int, int, int, int, int, bool, bool, int, bool, int], bool] = {}
-        self._can_finish_memo: dict[tuple[int, int, int, int, int, int, int, int, bool, bool, int, bool, int], bool] = {}
+        self._can_finish_memo: dict[tuple[FinishKey, int, int, int, bool], bool] = {}
         self._safe_mask_cache: dict[tuple, tuple[np.ndarray, bool]] = {}
 
         self._rust_lib = _load_rust_lib() if use_rust else None
         self._rust_ptr: int | None = None
         if self._rust_lib is not None and ctx.recipe.progress <= 65535:
             self._rust_ptr = int(
-                self._rust_lib.finish_solver_new(
+                self._rust_lib.finish_solver_new_v2(
                     min(65535, ctx.stats.cp),
                     min(65535, ctx.recipe.durability),
                     min(65535, ctx.recipe.progress),
                     min(65535, ctx.base_progress),
                     min(255, ctx.stats.level),
                     min(255, ctx.recipe.stellar_steady_hand_charges),
+                    int(ctx.stats.manipulation),
                 )
             ) or None
 
@@ -243,28 +224,6 @@ class FinishSolver:
             state.step == 0,
         )
 
-    @staticmethod
-    def _norm_state(key: FinishKey, *, fa: int = 0) -> SimState:
-        dur, cp, mume, wn, ven, manip, ssh, tp_act, tp_used, ssh_ch, step0 = key
-        return SimState(
-            step=0 if step0 else 1,
-            progress=0,
-            quality=0,
-            durability=dur,
-            cp=cp,
-            condition=int(Condition.NORMAL),
-            muscle_memory=mume,
-            waste_not=wn,
-            veneration=ven,
-            manipulation=manip,
-            final_appraisal=fa,
-            stellar_steady_hand=ssh,
-            trained_perfection_active=tp_act,
-            trained_perfection_used=tp_used,
-            stellar_steady_hand_charges=ssh_ch,
-            combo=int(ComboState.NONE),
-        )
-
     def upper_bound(self, key: FinishKey) -> int:
         dur, cp, mume, wn, ven, manip, ssh, tp_act, tp_used, ssh_ch, step0 = key
         allow_ssh = (ssh > 0) or (ssh_ch > 0)
@@ -279,289 +238,102 @@ class FinishSolver:
         rates = self.rates_ssh if allow_ssh else self.rates_no_ssh
         return min(int(math.ceil((d0 + lam * cp) * rate)) for lam, rate in zip(self.lambdas, rates, strict=True)) + extra
 
-    def _candidate_actions(self, key: FinishKey, fa: int) -> list[Action]:
+    @staticmethod
+    def _candidate_actions(state: SimState) -> list[Action]:
         acts: list[Action] = []
-        if key[10]:
+        if state.step == 0:
             acts.append(Action.MUSCLE_MEMORY)
-        if key[6] > 0:
+        if state.stellar_steady_hand > 0:
             acts.append(Action.RAPID_SYNTHESIS)
-        if key[9] > 0 and key[6] == 0:
+        if state.stellar_steady_hand_charges > 0 and state.stellar_steady_hand == 0:
             acts.append(Action.STELLAR_STEADY_HAND)
+        if state.heart_and_soul_active:
+            acts.append(Action.INTENSIVE_SYNTHESIS)
         acts.extend(FINISH_BASE_ACTIONS)
-        if fa > 0:
+        if state.final_appraisal > 0:
             acts.append(Action.OBSERVE)
+        if not state.heart_and_soul_active and not state.heart_and_soul_used:
+            acts.append(Action.HEART_AND_SOUL)
         return acts
 
+    def _memo_key(self, state: SimState) -> tuple[FinishKey, int, int, int, bool]:
+        # Heart and Soul can be activated immediately without spending a step or CP.
+        intensive = state.cp >= 6 and (
+            state.heart_and_soul_active
+            or is_action_legal(state, self.ctx, Action.HEART_AND_SOUL, prune_noop=False)
+        )
+        return (
+            self._key(state),
+            self.target - state.progress,
+            self.ctx.max_steps - state.step,
+            state.final_appraisal,
+            intensive,
+        )
+
     def can_finish(self, state: SimState) -> bool:
-        """Return True iff progress target is reachable from `state` under worst-case Normal condition."""
+        """Check progress feasibility under Normal within the remaining game steps."""
         if state.progress >= self.target:
             return True
         if state.durability <= 0 or state.step >= self.ctx.max_steps:
             return False
 
-        needed = self.target - state.progress
-        steps_left = self.ctx.max_steps - state.step
-        if state.final_appraisal == 0 and self.p_basic > 0:
+        memo = self._memo_key(state)
+        key, needed, steps_left, fa, intensive = memo
+        if not fa and self.p_basic > 0:
             basic_hits = min(steps_left, (state.durability + 9) // 10)
             if basic_hits * self.p_basic >= needed:
                 return True
+        cached = self._can_finish_memo.get(memo)
+        if cached is not None:
+            return cached
 
-        if self._can_use_rust(state, needed, steps_left):
-            s_cap = steps_left if steps_left < 20 else 255
-            mkey = (
-                needed,
-                state.durability,
-                state.cp,
-                state.muscle_memory,
-                state.waste_not,
-                state.veneration,
-                state.manipulation,
-                state.stellar_steady_hand,
-                state.trained_perfection_active,
-                state.trained_perfection_used,
-                state.stellar_steady_hand_charges,
-                state.step == 0,
-                s_cap,
-            )
-            cached = self._can_finish_memo.get(mkey)
-            if cached is not None:
-                return cached
-            ans = self._can_reach_rust_state(state, needed, s_cap)
-            if len(self._can_finish_memo) < 65536:
-                self._can_finish_memo[mkey] = ans
-            return ans
-
-        key = self._key(state)
-        if state.final_appraisal > 0:
-            return self._can_reach_fa(key, state.final_appraisal, needed, steps_left)
-        if steps_left < 20:
-            return self._can_reach_bounded(key, needed, steps_left)
-        return self._can_reach_unbounded(key, needed)
-
-    def _can_use_rust(self, state: SimState, needed: int, steps_left: int) -> bool:
-        return (
+        if (
             self._rust_ptr is not None
             and self._rust_lib is not None
-            and state.final_appraisal == 0
-            and steps_left >= 1
+            and not fa
             and needed <= 65535
             and state.stellar_steady_hand <= 3
             and state.muscle_memory <= 7
             and state.waste_not <= 15
             and state.veneration <= 7
             and state.manipulation <= 15
-        )
-
-    def _can_use_rust_key(self, key: FinishKey, needed: int) -> bool:
-        dur, _, mume, wn, ven, manip, ssh, _, _, ssh_ch, step0 = key
-        return (
-            self._rust_ptr is not None
-            and self._rust_lib is not None
-            and needed <= 65535
-            and ssh <= 3
-            and mume <= 7
-            and wn <= 15
-            and ven <= 7
-            and manip <= 15
-        )
-
-    def _can_reach_rust_state(self, state: SimState, needed: int, steps_left: int = 255) -> bool:
-        assert self._rust_lib is not None and self._rust_ptr is not None
-        return bool(
-            self._rust_lib.finish_solver_can_reach(
-                self._rust_ptr,
-                state.durability,
-                state.cp,
-                needed,
-                state.muscle_memory,
-                state.waste_not,
-                state.veneration,
-                state.manipulation,
-                state.stellar_steady_hand,
-                1 if state.trained_perfection_active else 0,
-                1 if state.trained_perfection_used else 0,
-                min(255, state.stellar_steady_hand_charges),
-                1 if state.step == 0 else 0,
-                min(255, steps_left),
+        ):
+            answer = bool(
+                self._rust_lib.finish_solver_can_reach_v2(
+                    self._rust_ptr,
+                    state.durability,
+                    state.cp,
+                    needed,
+                    state.muscle_memory,
+                    state.waste_not,
+                    state.veneration,
+                    state.manipulation,
+                    state.stellar_steady_hand,
+                    state.trained_perfection_active,
+                    state.trained_perfection_used,
+                    state.stellar_steady_hand_charges,
+                    state.step == 0,
+                    steps_left,
+                    intensive,
+                )
             )
-        )
-
-    def _can_reach_rust_key(self, key: FinishKey, needed: int, steps_left: int = 255) -> bool:
-        assert self._rust_lib is not None and self._rust_ptr is not None
-        dur, cp, mume, wn, ven, manip, ssh, tp_act, tp_used, ssh_ch, step0 = key
-        return bool(
-            self._rust_lib.finish_solver_can_reach(
-                self._rust_ptr,
-                dur,
-                cp,
-                needed,
-                mume,
-                wn,
-                ven,
-                manip,
-                ssh,
-                1 if tp_act else 0,
-                1 if tp_used else 0,
-                min(255, ssh_ch),
-                1 if step0 else 0,
-                min(255, steps_left),
-            )
-        )
-
-    def _can_reach_unbounded(self, key: FinishKey, needed: int) -> bool:
-        if needed <= 0:
-            return True
-        if key[0] <= 0:
-            return False
-
-        if self._lb.get(key, -1) >= needed:
-            return True
-        if self._ub.get(key, 10**9) < needed:
-            return False
-        if self.upper_bound(key) < needed:
-            return False
-
-        st = self._norm_state(key)
-        for act in self._candidate_actions(key, 0):
-            if act == Action.IMMACULATE_MEND and st.durability + 30 >= self.max_dur:
-                continue
-            if not is_action_legal(st, self.ctx, act, prune_noop=True):
-                continue
-            ns = apply_action_outcome(st, self.ctx, act, True)
-            gain = ns.progress
-            if gain >= needed:
-                self._lb[key] = max(self._lb.get(key, 0), gain)
-                return True
-            if ns.durability <= 0:
-                continue
-            if self._can_reach_unbounded(self._key(ns), needed - gain):
-                self._lb[key] = max(self._lb.get(key, 0), needed)
-                return True
-
-        prev_ub = self._ub.get(key, 10**9)
-        if needed - 1 < prev_ub:
-            self._ub[key] = needed - 1
-        return False
-
-    def _can_reach_bounded(self, key: FinishKey, needed: int, steps_left: int) -> bool:
-        if needed <= 0:
-            return True
-        if key[0] <= 0 or steps_left <= 0:
-            return False
-        if steps_left >= 20:
-            if self._can_use_rust_key(key, needed):
-                return self._can_reach_rust_key(key, needed, 255)
-            return self._can_reach_unbounded(key, needed)
-        if self._can_use_rust_key(key, needed):
-            return self._can_reach_rust_key(key, needed, steps_left)
-        if self.upper_bound(key) < needed:
-            return False
-        if self._ub.get(key, 10**9) < needed:
-            return False
-
-        bkey = (key, needed, steps_left)
-        cached = self._bounded_cache.get(bkey)
-        if cached is not None:
-            return cached
-
-        st = self._norm_state(key)
-        for act in self._candidate_actions(key, 0):
-            if act == Action.IMMACULATE_MEND and st.durability + 30 >= self.max_dur:
-                continue
-            if not is_action_legal(st, self.ctx, act, prune_noop=True):
-                continue
-            ns = apply_action_outcome(st, self.ctx, act, True)
-            gain = ns.progress
-            if gain >= needed:
-                self._bounded_cache[bkey] = True
-                return True
-            if ns.durability <= 0:
-                continue
-            if self._can_reach_bounded(self._key(ns), needed - gain, steps_left - 1):
-                self._bounded_cache[bkey] = True
-                return True
-
-        self._bounded_cache[bkey] = False
-        return False
-
-    def _can_reach_fa(self, key: FinishKey, fa: int, needed: int, steps_left: int) -> bool:
-        if needed <= 0:
-            return True
-        if key[0] <= 0 or steps_left <= 0:
-            return False
-        if fa <= 0:
-            return self._can_reach_bounded(key, needed, steps_left)
-        if self.upper_bound(key) < needed:
-            return False
-        if steps_left >= 20 and self._can_use_rust_key(key, needed):
-            if not self._can_reach_rust_key(key, needed):
-                return False
-
-        steps_capped = min(steps_left, 20)
-        fkey = (needed, *key, fa, steps_capped)
-        cached = self._fa_cache.get(fkey)
-        if cached is not None:
-            return cached
-
-        # Construct state with progress = target - needed so FinalAppraisal caps at target - 1
-        dur, cp, mume, wn, ven, manip, ssh, tp_act, tp_used, ssh_ch, step0 = key
-        st = SimState(
-            step=max(0, self.ctx.max_steps - steps_left),
-            progress=self.target - needed,
-            quality=0,
-            durability=dur,
-            cp=cp,
-            condition=int(Condition.NORMAL),
-            muscle_memory=mume,
-            waste_not=wn,
-            veneration=ven,
-            manipulation=manip,
-            final_appraisal=fa,
-            stellar_steady_hand=ssh,
-            trained_perfection_active=tp_act,
-            trained_perfection_used=tp_used,
-            stellar_steady_hand_charges=ssh_ch,
-            combo=int(ComboState.NONE),
-        )
-        # Ensure step == 0 flag matches step0 when step0 is True
-        if step0:
-            st = SimState(
-                step=0,
-                progress=self.target - needed,
-                quality=0,
-                durability=dur,
-                cp=cp,
-                condition=int(Condition.NORMAL),
-                muscle_memory=mume,
-                waste_not=wn,
-                veneration=ven,
-                manipulation=manip,
-                final_appraisal=fa,
-                stellar_steady_hand=ssh,
-                trained_perfection_active=tp_act,
-                trained_perfection_used=tp_used,
-                stellar_steady_hand_charges=ssh_ch,
-                combo=int(ComboState.NONE),
-            )
-
-        for act in self._candidate_actions(key, fa):
-            if act == Action.IMMACULATE_MEND and st.durability + 30 >= self.max_dur:
-                continue
-            if not is_action_legal(st, self.ctx, act, prune_noop=True):
-                continue
-            ns = apply_action_outcome(st, self.ctx, act, True)
-            if ns.progress >= self.target:
-                self._fa_cache[fkey] = True
-                return True
-            if ns.durability <= 0:
-                continue
-            rem = self.target - ns.progress
-            if self._can_reach_fa(self._key(ns), ns.final_appraisal, rem, steps_left - 1):
-                self._fa_cache[fkey] = True
-                return True
-
-        self._fa_cache[fkey] = False
-        return False
+        elif not intensive and self.upper_bound(key) < needed:
+            answer = False
+        else:
+            normal = replace(state, condition=int(Condition.NORMAL)) if state.condition else state
+            answer = False
+            for act in self._candidate_actions(normal):
+                if act == Action.IMMACULATE_MEND and normal.durability + 30 >= self.max_dur:
+                    continue
+                if not is_action_legal(normal, self.ctx, act):
+                    continue
+                nxt = apply_action_outcome(normal, self.ctx, act, True)
+                if self.can_finish(nxt):
+                    answer = True
+                    break
+        if len(self._can_finish_memo) < 65536:
+            self._can_finish_memo[memo] = answer
+        return answer
 
     def is_action_safe(self, state: SimState, action: Action) -> bool:
         """Return True iff every possible success/failure branch remains completable or completes."""
@@ -597,23 +369,14 @@ class FinishSolver:
         sleft = self.ctx.max_steps - state.step
         if use_fast_paths:
             skey = (
-                state.progress,
-                state.durability,
-                state.cp,
+                self._memo_key(state),
                 state.condition,
-                state.muscle_memory,
-                state.waste_not,
-                state.veneration,
-                state.manipulation,
-                state.final_appraisal,
-                state.stellar_steady_hand,
-                state.trained_perfection_active,
-                state.trained_perfection_used,
-                state.stellar_steady_hand_charges,
+                state.heart_and_soul_active,
+                state.heart_and_soul_used,
+                state.careful_obs_used,
+                state.quick_innovation_used,
                 state.expedience_active,
                 state.combo,
-                state.step == 0,
-                sleft if sleft <= 22 else 23,
                 state.material_miracle_remaining_seconds,
                 base_mask.tobytes(),
             )
@@ -643,7 +406,8 @@ class FinishSolver:
 
                 if state.durability > 20 and state.cp >= 112:
                     margin_big = SimState(
-                        step=1,
+                        step=state.step + 1,
+                        heart_and_soul_used=True,
                         progress=state.progress,
                         quality=0,
                         durability=state.durability - 20,
@@ -668,7 +432,8 @@ class FinishSolver:
 
                 if state.durability > 10 and state.cp >= 46:
                     margin_std = SimState(
-                        step=1,
+                        step=state.step + 1,
+                        heart_and_soul_used=True,
                         progress=state.progress,
                         quality=0,
                         durability=state.durability - 10,
@@ -693,7 +458,8 @@ class FinishSolver:
 
                 if state.durability > 10 and state.cp >= 18:
                     margin_18 = SimState(
-                        step=1,
+                        step=state.step + 1,
+                        heart_and_soul_used=True,
                         progress=state.progress,
                         quality=0,
                         durability=state.durability - 10,
@@ -731,23 +497,7 @@ class FinishSolver:
                     if nxt.durability <= 0 or nxt.step >= self.ctx.max_steps:
                         ok = False
                         break
-                    sleft_n = self.ctx.max_steps - nxt.step
-                    bkey = (
-                        nxt.progress,
-                        nxt.durability,
-                        nxt.cp,
-                        nxt.muscle_memory,
-                        nxt.waste_not,
-                        nxt.veneration,
-                        nxt.manipulation,
-                        nxt.final_appraisal,
-                        nxt.stellar_steady_hand,
-                        nxt.trained_perfection_active,
-                        nxt.trained_perfection_used,
-                        nxt.stellar_steady_hand_charges,
-                        nxt.step == 0,
-                        sleft_n if sleft_n < 20 else 20,
-                    )
+                    bkey = self._memo_key(nxt)
                     branch_ok = seen_branch.get(bkey)
                     if branch_ok is None:
                         branch_ok = self.can_finish(nxt)
@@ -806,11 +556,10 @@ class FinishSolver:
             if cur.durability <= 0 or steps_left <= 0:
                 return None
 
-            key = self._key(cur)
             chosen: Action | None = None
             chosen_next: SimState | None = None
 
-            for act in self._candidate_actions(key, cur.final_appraisal):
+            for act in self._candidate_actions(cur):
                 if act == Action.IMMACULATE_MEND and cur.durability + 30 >= self.max_dur:
                     continue
                 if not is_action_legal(cur, self.ctx, act, prune_noop=True):
@@ -820,7 +569,7 @@ class FinishSolver:
                     chosen = act
                     chosen_next = ns
                     break
-                if ns.durability <= 0 or (steps_left - 1) <= 0:
+                if ns.durability <= 0 or ns.step >= self.ctx.max_steps:
                     continue
                 if self.can_finish(ns):
                     chosen = act

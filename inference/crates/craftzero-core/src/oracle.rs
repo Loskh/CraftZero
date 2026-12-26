@@ -375,6 +375,16 @@ impl Default for SolveOptions {
 }
 
 impl SolveOptions {
+    fn accepts(&self, quality: i32, steps: i32, duration: i32) -> bool {
+        let score = (quality, -steps, -duration);
+        let bound = (
+            i32::from(self.min_quality),
+            -i32::from(self.max_steps),
+            -i32::from(self.max_duration),
+        );
+        score > bound || (!self.strict_better && score == bound)
+    }
+
     fn to_rs(&self) -> RSolveOptions {
         let min_accepted_score = if self.min_quality == 0
             && self.max_steps == u8::MAX
@@ -512,6 +522,23 @@ pub fn with_normal_condition(state: &SimState) -> SimState {
     }
 }
 
+// Use Raphael's macro score, including three-second Observe and specialist actions.
+fn prefix_duration(actions: &[Action]) -> i32 {
+    actions
+        .iter()
+        .map(|act| match act {
+            Action::WasteNot
+            | Action::WasteNot2
+            | Action::Veneration
+            | Action::GreatStrides
+            | Action::Innovation
+            | Action::Manipulation
+            | Action::StellarSteadyHand => 2,
+            _ => 3,
+        })
+        .sum()
+}
+
 fn replay_normal_completion(
     ctx: &SimContext,
     state: &SimState,
@@ -539,21 +566,7 @@ fn replay_normal_completion(
     (cur.is_completed(ctx), cur.quality, fa_snap)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FaRecKey {
-    progress: i32,
-    quality: i32,
-    durability: i32,
-    cp: i32,
-    final_appraisal: u8,
-    inner_quiet: u8,
-    waste_not: u8,
-    veneration: u8,
-    innovation: u8,
-    great_strides: u8,
-    manipulation: u8,
-    combo: u8,
-}
+type FaRecKey = (SimState, usize, i32);
 
 /// Persistent on-disk cache for precomputed `PersistentSolver` tables.
 ///
@@ -1122,7 +1135,8 @@ impl MidstateSolver {
             Some(false),
             Some(true),
         );
-        if sol_qi.is_better_than(&sol_hs) {
+        let optimal = sol_hs.optimal && sol_qi.optimal;
+        let mut best = if sol_qi.is_better_than(&sol_hs) {
             sol_qi
         } else if sol_hs.solved {
             sol_hs
@@ -1130,7 +1144,9 @@ impl MidstateSolver {
             sol_qi
         } else {
             sol_hs
-        }
+        };
+        best.optimal = optimal;
+        best
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1145,8 +1161,12 @@ impl MidstateSolver {
         let direct =
             self.solve_split_delin(&norm_root, opts, adversarial_guard, unreliable_quality);
         let fa_snap = if direct.solved {
-            let (ok, rep_q, snap) = replay_normal_completion(&self.ctx, &norm_root, &direct.actions);
-            if ok && (self.adversarial || rep_q >= direct.capped_quality) {
+            let (ok, rep_q, snap) =
+                replay_normal_completion(&self.ctx, &norm_root, &direct.actions);
+            if ok
+                && (self.adversarial || rep_q >= direct.capped_quality)
+                && opts.accepts(direct.capped_quality, direct.steps, direct.duration)
+            {
                 return direct;
             }
             snap
@@ -1166,29 +1186,24 @@ impl MidstateSolver {
                           cur: &SimState,
                           best: &mut Option<MidstateSolution>,
                           sub_calls: &mut usize| {
-            if *sub_calls >= max_sub_calls {
+            if *sub_calls >= max_sub_calls || cur.step >= self.ctx.max_steps {
                 return;
             }
             *sub_calls += 1;
-            let rem_steps = if opts.max_steps < 255 {
-                opts.max_steps.saturating_sub(prefix.len() as u8)
-            } else {
-                255
-            };
-            let (inc_q, inc_s) = if let Some(b) = best.as_ref() {
-                let s = b.steps - prefix.len() as i32;
-                if s < 0 {
-                    return;
-                }
-                (b.capped_quality.clamp(0, 65535) as u16, rem_steps.min(s.clamp(0, 255) as u8))
-            } else {
-                (opts.min_quality, rem_steps)
-            };
+            let duration = prefix_duration(prefix);
+            let (quality, steps, seconds) = best.as_ref().map_or(
+                (
+                    opts.min_quality,
+                    i32::from(opts.max_steps),
+                    i32::from(opts.max_duration),
+                ),
+                |b| (b.capped_quality as u16, b.steps, b.duration),
+            );
             let sub_opts = SolveOptions {
-                min_quality: inc_q,
-                max_steps: inc_s,
-                max_duration: 255,
-                strict_better: false,
+                min_quality: quality,
+                max_steps: (steps - prefix.len() as i32).clamp(0, 255) as u8,
+                max_duration: (seconds - duration).clamp(0, 255) as u8,
+                strict_better: best.is_some() || opts.strict_better,
                 ..*opts
             };
             let sub = self.solve_split_delin(
@@ -1198,12 +1213,16 @@ impl MidstateSolver {
                 0,
             );
             if sub.solved {
+                let (ok, quality, _) = replay_normal_completion(&self.ctx, cur, &sub.actions);
+                if !ok || (!self.adversarial && quality < sub.capped_quality) {
+                    return;
+                }
                 let mut full_actions = prefix.to_vec();
                 full_actions.extend_from_slice(&sub.actions);
                 let cand = MidstateSolution {
                     solved: true,
                     steps: full_actions.len() as i32,
-                    duration: (prefix.len() * 3) as i32 + sub.duration,
+                    duration: duration + sub.duration,
                     actions: full_actions,
                     final_quality: sub.final_quality,
                     capped_quality: sub.capped_quality,
@@ -1214,7 +1233,10 @@ impl MidstateSolver {
                     status: SolveStatus::Solved,
                     error: None,
                 };
-                if best.as_ref().is_none_or(|b| cand.is_better_than(b)) {
+                if opts.accepts(cand.capped_quality, cand.steps, cand.duration)
+                    && (allow_non_max || cand.capped_quality >= self.ctx.target_quality)
+                    && best.as_ref().is_none_or(|b| cand.is_better_than(b))
+                {
                     *best = Some(cand);
                 }
             }
@@ -1242,8 +1264,9 @@ impl MidstateSolver {
             }
             if cur.is_completed(&this.ctx) {
                 let capped = this.ctx.target_quality.min(cur.quality);
+                let duration = prefix_duration(prefix);
                 if (!allow_non_max && capped < this.ctx.target_quality)
-                    || capped < i32::from(opts.min_quality)
+                    || !opts.accepts(capped, prefix.len() as i32, duration)
                 {
                     return;
                 }
@@ -1253,7 +1276,7 @@ impl MidstateSolver {
                     final_quality: cur.quality,
                     capped_quality: capped,
                     steps: prefix.len() as i32,
-                    duration: (prefix.len() * 3) as i32,
+                    duration,
                     optimal: false,
                     solve_ms: 0.0,
                     inserted_nodes: 0,
@@ -1276,20 +1299,7 @@ impl MidstateSolver {
             if depth >= 2 {
                 return;
             }
-            let key = FaRecKey {
-                progress: cur.progress,
-                quality: cur.quality,
-                durability: cur.durability,
-                cp: cur.cp,
-                final_appraisal: cur.final_appraisal,
-                inner_quiet: cur.inner_quiet,
-                waste_not: cur.waste_not,
-                veneration: cur.veneration,
-                innovation: cur.innovation,
-                great_strides: cur.great_strides,
-                manipulation: cur.manipulation,
-                combo: cur.combo,
-            };
+            let key = (*cur, prefix.len(), prefix_duration(prefix));
             if !seen.insert(key) {
                 return;
             }
@@ -1362,12 +1372,24 @@ impl MidstateSolver {
             &try_suffix,
         );
 
+        if best.is_none() && norm_root.final_appraisal > 2 {
+            let mut cur = norm_root;
+            while cur.final_appraisal > 0 && is_action_legal(&cur, &self.ctx, Action::Observe, true)
+            {
+                cur = apply_action_outcome(&cur, &self.ctx, Action::Observe, true);
+                prefix.push(Action::Observe);
+            }
+            if cur.final_appraisal == 0 {
+                try_suffix(&prefix, &cur, &mut best, &mut sub_calls);
+            }
+        }
         if let Some(b) = best {
             b
-        } else if !direct.solved {
+        } else if direct.status == SolveStatus::Error {
             direct
         } else {
-            MidstateSolution::no_solution(direct.solve_ms)
+            // The restricted prefix search cannot prove that no continuation exists.
+            MidstateSolution::interrupted(direct.solve_ms)
         }
     }
 
@@ -1384,7 +1406,7 @@ impl MidstateSolver {
                 .allow_non_max_quality_override
                 .unwrap_or(self.allow_non_max_quality);
             if (!allow_nm && capped < self.ctx.target_quality)
-                || capped < i32::from(opts.min_quality)
+                || !opts.accepts(capped, 0, 0)
             {
                 return MidstateSolution::no_solution(0.0);
             }
@@ -1422,14 +1444,11 @@ pub fn is_one_step_endgame_hopeless(state: &SimState, ctx: &SimContext) -> bool 
     if state.quality >= tq || state.progress >= ctx.recipe.progress {
         return false;
     }
-    let one_step_left = state.step >= ctx.max_steps - 1;
-    let dur_trapped = state.durability <= 5
-        && state.manipulation == 0
-        && state.cp < 68
-        && !state.trained_perfection_active
-        && state.trained_perfection_used
-        && !state.heart_and_soul_active;
-    if !(one_step_left || dur_trapped) {
+    // Zero-step actions can still improve the final touch or reroll the condition.
+    if state.step < ctx.max_steps - 1
+        || is_action_legal(state, ctx, Action::QuickInnovation, true)
+        || is_action_legal(state, ctx, Action::CarefulObservation, true)
+    {
         return false;
     }
     let rem_prog = ctx.recipe.progress - state.progress;
@@ -1437,14 +1456,7 @@ pub fn is_one_step_endgame_hopeless(state: &SimState, ctx: &SimContext) -> bool 
     if is_action_legal(state, ctx, Action::DelicateSynthesis, false)
         && preview_progress_gain(state, ctx, Action::DelicateSynthesis) >= rem_prog
     {
-        let mut q_gain = preview_quality_gain(state, ctx, Action::DelicateSynthesis);
-        if !one_step_left
-            && state.innovation == 0
-            && is_action_legal(state, ctx, Action::QuickInnovation, false)
-        {
-            q_gain = (f64::from(q_gain) * 1.6).ceil() as i32;
-        }
-        max_gain = max_gain.max(q_gain);
+        max_gain = preview_quality_gain(state, ctx, Action::DelicateSynthesis);
     }
     (state.quality + max_gain) < tq
 }

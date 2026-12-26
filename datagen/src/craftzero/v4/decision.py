@@ -1,4 +1,4 @@
-"""Shared O(1) opener (TrainedEye) and post-target deterministic finish fast paths."""
+"""Shared safe opener and post-target deterministic finish fast paths."""
 
 from craftzero.sim.constants import Action
 from craftzero.sim.rules import action_success_rate, apply_action_outcome, is_action_legal
@@ -26,7 +26,12 @@ def finish(s, c, oracle):
 
 
 def fixed_advice(s, c, oracle):
-    if s.quality < c.target_quality and is_action_legal(s, c, Action.TRAINED_EYE):
+    if (
+        s.quality < c.target_quality
+        and is_action_legal(s, c, Action.TRAINED_EYE)
+        and oracle.finish_solver is not None
+        and oracle.finish_solver.is_action_safe(s, Action.TRAINED_EYE)
+    ):
         return Action.TRAINED_EYE, "opener"
     if s.quality >= c.target_quality:
         step = finish(s, c, oracle)

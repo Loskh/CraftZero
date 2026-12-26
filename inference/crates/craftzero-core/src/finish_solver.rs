@@ -87,8 +87,6 @@ const GT_18CP_OR_20DUR_ACTIONS: [Action; 17] = [
 
 const MAX_CP_ACTIONS: [Action; 2] = [Action::TrainedEye, Action::FinalAppraisal];
 
-const BOUNDED_CACHE_CAP: usize = 262_144;
-const FA_CACHE_CAP: usize = 65_536;
 const CAN_FINISH_MEMO_CAP: usize = 65_536;
 const SAFE_MASK_CACHE_CAP: usize = 32_768;
 
@@ -129,68 +127,24 @@ impl FinishKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct CanFinishMemoKey {
-    needed: u16,
-    dur: u16,
-    cp: u16,
-    mume: u8,
-    wn: u8,
-    ven: u8,
-    manip: u8,
-    ssh: u8,
-    tp_active: bool,
-    tp_used: bool,
-    ssh_charges: u8,
-    step0: bool,
-    s_cap: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FaCacheKey {
+    state: FinishKey,
     needed: i32,
-    fk: FinishKey,
-    fa: u8,
-    steps_capped: u8,
+    steps_left: i32,
+    final_appraisal: u8,
+    intensive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SafeMaskCacheKey {
-    progress: i32,
-    dur: i32,
-    cp: i32,
+    state: CanFinishMemoKey,
     cond: u8,
-    mume: u8,
-    wn: u8,
-    ven: u8,
-    manip: u8,
-    fa: u8,
-    ssh: u8,
-    tp_active: bool,
-    tp_used: bool,
-    ssh_charges: u8,
+    hs_active: bool,
+    hs_used: bool,
+    delineations_left: i32,
     expedience: bool,
     combo: u8,
-    step0: bool,
-    sleft_capped: i32,
     miracle_us: u32,
     mask_bits: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct SeenBranchKey {
-    progress: i32,
-    dur: i32,
-    cp: i32,
-    mume: u8,
-    wn: u8,
-    ven: u8,
-    manip: u8,
-    fa: u8,
-    ssh: u8,
-    tp_active: bool,
-    tp_used: bool,
-    ssh_charges: u8,
-    step0: bool,
-    sleft_capped: i32,
 }
 
 #[inline]
@@ -248,7 +202,13 @@ fn hit_progress_ctx(ctx: &SimContext, act: Action, ven: bool) -> i32 {
     apply_action_outcome(&st, ctx, act, true).progress
 }
 
-/// Core fast progress-only completion solver ported verbatim from `rust/craftzero_finish`.
+struct ReachBound {
+    cp: u16,
+    progress: u32,
+    steps: u32,
+}
+
+/// Normal-condition progress solver with step-aware reachability bounds.
 pub struct CoreFinishSolver {
     settings: Settings,
     max_durability: u16,
@@ -260,9 +220,8 @@ pub struct CoreFinishSolver {
     vb_ssh: u32,
     mb_no_ssh: u32,
     mb_ssh: u32,
-    lb_pts: FxHashMap<(u16, u64), Vec<(u16, u32)>>,
-    ub_pts: FxHashMap<(u16, u64), Vec<(u16, u32)>>,
-    bounded_cache: FxHashMap<(u16, u64, u16, u32, u8), bool>,
+    lb_pts: FxHashMap<(u16, u64), Vec<ReachBound>>,
+    ub_pts: FxHashMap<(u16, u64), Vec<ReachBound>>,
 }
 
 impl CoreFinishSolver {
@@ -270,13 +229,34 @@ impl CoreFinishSolver {
     pub fn new(
         max_cp: u16,
         max_durability: u16,
-        _max_progress: u16,
+        max_progress: u16,
         base_progress: u16,
         job_level: u8,
         ssh_charges: u8,
     ) -> Self {
+        Self::new_with_manipulation(
+            max_cp,
+            max_durability,
+            max_progress,
+            base_progress,
+            job_level,
+            ssh_charges,
+            true,
+        )
+    }
+
+    #[must_use]
+    pub fn new_with_manipulation(
+        max_cp: u16,
+        max_durability: u16,
+        _max_progress: u16,
+        base_progress: u16,
+        job_level: u8,
+        ssh_charges: u8,
+        allow_manipulation: bool,
+    ) -> Self {
         let mut allowed = ActionMask::regular();
-        if job_level < 65 {
+        if job_level < 65 || !allow_manipulation {
             allowed = allowed.remove(RAction::Manipulation);
         }
         let settings = Settings {
@@ -376,7 +356,6 @@ impl CoreFinishSolver {
             mb_ssh,
             lb_pts: FxHashMap::default(),
             ub_pts: FxHashMap::default(),
-            bounded_cache: FxHashMap::default(),
         }
     }
 
@@ -402,6 +381,10 @@ impl CoreFinishSolver {
             self.mb_no_ssh
         };
         let mut extra = u32::from(eff.veneration()) * vb;
+        if eff.heart_and_soul_active() {
+            // One Intensive Synthesis at 400% with both progress buffs.
+            extra += 10 * u32::from(self.settings.base_progress);
+        }
         if eff.combo() == Combo::SynthesisBegin {
             extra += self.p_mume + mb;
         } else if eff.muscle_memory() > 0 {
@@ -423,45 +406,24 @@ impl CoreFinishSolver {
         best_ub.saturating_add(extra)
     }
 
-    #[inline]
-    fn check_lb(&self, key: (u16, u64), cp: u16, needed: u32) -> bool {
-        if let Some(pts) = self.lb_pts.get(&key) {
-            for &(c, v) in pts.iter().rev() {
-                if c <= cp && v >= needed {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    #[inline]
-    fn check_ub(&self, key: (u16, u64), cp: u16, needed: u32) -> bool {
-        if let Some(pts) = self.ub_pts.get(&key) {
-            for &(c, v) in pts {
-                if c >= cp && v < needed {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    #[inline]
-    fn add_lb(&mut self, key: (u16, u64), cp: u16, val: u32) {
+    fn add_lb(&mut self, key: (u16, u64), cp: u16, progress: u32, steps: u32) {
         let pts = self.lb_pts.entry(key).or_default();
-        pts.retain(|&(c, v)| !(c >= cp && v <= val));
-        pts.push((cp, val));
+        pts.retain(|p| !(p.cp >= cp && p.progress <= progress && p.steps >= steps));
+        pts.push(ReachBound {
+            cp,
+            progress,
+            steps,
+        });
     }
 
-    #[inline]
-    fn add_ub(&mut self, key: (u16, u64), cp: u16, val: u32) {
+    fn add_ub(&mut self, key: (u16, u64), cp: u16, progress: u32, steps: u32) {
         let pts = self.ub_pts.entry(key).or_default();
-        if pts.iter().any(|&(c, v)| c >= cp && v <= val) {
-            return;
-        }
-        pts.retain(|&(c, v)| !(c <= cp && v >= val));
-        pts.push((cp, val));
+        pts.retain(|p| !(p.cp <= cp && p.progress >= progress && p.steps <= steps));
+        pts.push(ReachBound {
+            cp,
+            progress,
+            steps,
+        });
     }
 
     #[inline]
@@ -479,99 +441,7 @@ impl CoreFinishSolver {
     }
 
     pub fn can_reach(&mut self, dur: u16, cp: u16, eff: Effects, needed: u32) -> bool {
-        if needed == 0 {
-            return true;
-        }
-        if dur == 0 {
-            return false;
-        }
-        let clean_eff = eff.strip_quality_effects();
-        let key = (dur, clean_eff.into_bits());
-        if self.check_lb(key, cp, needed) {
-            return true;
-        }
-        if self.check_ub(key, cp, needed) {
-            return false;
-        }
-        if self.upper_bound_core(dur, cp, clean_eff) < needed {
-            return false;
-        }
-
-        let st = SimulationState {
-            cp,
-            durability: dur,
-            progress: 0,
-            quality: 0,
-            unreliable_quality: 0,
-            effects: clean_eff,
-        };
-
-        let try_action = |solver: &mut Self, action: RAction| -> Option<bool> {
-            if solver.should_prune_noop(dur, clean_eff, action) {
-                return None;
-            }
-            let Ok(ns) = st.use_action(action, RCondition::Normal, &solver.settings) else {
-                return None;
-            };
-            let g = u32::from(ns.progress);
-            if g >= needed {
-                solver.add_lb(key, cp, g);
-                return Some(true);
-            }
-            if ns.durability == 0 {
-                return None;
-            }
-            let next_eff = if ns.effects.combo() == Combo::SynthesisBegin {
-                ns.effects
-            } else {
-                ns.effects.with_combo(Combo::None)
-            };
-            if solver.can_reach(ns.durability, ns.cp, next_eff, needed - g) {
-                solver.add_lb(key, cp, needed);
-                return Some(true);
-            }
-            None
-        };
-
-        if clean_eff.combo() == Combo::SynthesisBegin
-            && let Some(true) = try_action(self, RAction::MuscleMemory)
-        {
-            return true;
-        }
-        if clean_eff.stellar_steady_hand() > 0
-            && let Some(true) = try_action(self, RAction::RapidSynthesis)
-        {
-            return true;
-        }
-        if clean_eff.stellar_steady_hand_charges() > 0
-            && clean_eff.stellar_steady_hand() == 0
-            && dur <= 10
-            && let Some(true) = try_action(self, RAction::StellarSteadyHand)
-        {
-            return true;
-        }
-
-        let base_list = if dur <= 10 {
-            &ORDERED_LOW_DUR_ACTIONS
-        } else {
-            &ORDERED_NORMAL_ACTIONS
-        };
-        for &action in base_list {
-            if let Some(true) = try_action(self, action) {
-                return true;
-            }
-        }
-
-        if clean_eff.stellar_steady_hand_charges() > 0
-            && clean_eff.stellar_steady_hand() == 0
-            && dur > 10
-            && let Some(true) = try_action(self, RAction::StellarSteadyHand)
-        {
-            return true;
-        }
-
-        self.add_ub(key, cp, needed - 1);
-        false
+        self.reach_steps(dur, cp, eff, needed, u32::MAX).is_some()
     }
 
     pub fn can_reach_bounded(
@@ -582,26 +452,41 @@ impl CoreFinishSolver {
         needed: u32,
         steps_left: u8,
     ) -> bool {
+        self.reach_steps(dur, cp, eff, needed, u32::from(steps_left))
+            .is_some()
+    }
+
+    // A successful line transfers to larger budgets. A failed search only rules out
+    // states with at most the same CP and remaining steps.
+    fn reach_steps(
+        &mut self,
+        dur: u16,
+        cp: u16,
+        eff: Effects,
+        needed: u32,
+        steps_left: u32,
+    ) -> Option<u32> {
         if needed == 0 {
-            return true;
+            return Some(0);
         }
         if dur == 0 || steps_left == 0 {
-            return false;
-        }
-        if steps_left >= 20 {
-            return self.can_reach(dur, cp, eff, needed);
+            return None;
         }
         let clean_eff = eff.strip_quality_effects();
-        if self.upper_bound_core(dur, cp, clean_eff) < needed {
-            return false;
-        }
         let key = (dur, clean_eff.into_bits());
-        if self.check_ub(key, cp, needed) {
-            return false;
+        if let Some(hit) = self.lb_pts.get(&key).and_then(|pts| {
+            pts.iter()
+                .rev()
+                .find(|p| p.cp <= cp && p.progress >= needed && p.steps <= steps_left)
+        }) {
+            return Some(hit.steps);
         }
-        let bkey = (dur, clean_eff.into_bits(), cp, needed, steps_left);
-        if let Some(&cached) = self.bounded_cache.get(&bkey) {
-            return cached;
+        if self.ub_pts.get(&key).is_some_and(|pts| {
+            pts.iter()
+                .any(|p| p.cp >= cp && p.progress < needed && p.steps >= steps_left)
+        }) || self.upper_bound_core(dur, cp, clean_eff) < needed
+        {
+            return None;
         }
 
         let st = SimulationState {
@@ -612,79 +497,72 @@ impl CoreFinishSolver {
             unreliable_quality: 0,
             effects: clean_eff,
         };
-
-        let try_action = |solver: &mut Self, action: RAction| -> Option<bool> {
+        let try_action = |solver: &mut Self, action: RAction| -> Option<u32> {
             if solver.should_prune_noop(dur, clean_eff, action) {
                 return None;
             }
-            let Ok(ns) = st.use_action(action, RCondition::Normal, &solver.settings) else {
-                return None;
-            };
-            let g = u32::from(ns.progress);
-            if g >= needed {
-                return Some(true);
+            let ns = st
+                .use_action(action, RCondition::Normal, &solver.settings)
+                .ok()?;
+            let gain = u32::from(ns.progress);
+            if gain >= needed {
+                solver.add_lb(key, cp, gain, 1);
+                return Some(1);
             }
-            if ns.durability == 0 {
-                return None;
-            }
-            let next_eff = if ns.effects.combo() == Combo::SynthesisBegin {
-                ns.effects
-            } else {
-                ns.effects.with_combo(Combo::None)
-            };
-            if solver.can_reach_bounded(ns.durability, ns.cp, next_eff, needed - g, steps_left - 1)
-            {
-                return Some(true);
-            }
-            None
+            let next_eff = ns.effects.with_combo(Combo::None);
+            let steps = 1 + solver.reach_steps(
+                ns.durability,
+                ns.cp,
+                next_eff,
+                needed - gain,
+                steps_left - 1,
+            )?;
+            solver.add_lb(key, cp, needed, steps);
+            Some(steps)
         };
 
-        let mut ans = false;
         if clean_eff.combo() == Combo::SynthesisBegin
-            && let Some(true) = try_action(self, RAction::MuscleMemory)
+            && let Some(steps) = try_action(self, RAction::MuscleMemory)
         {
-            ans = true;
+            return Some(steps);
         }
-        if !ans
-            && clean_eff.stellar_steady_hand() > 0
-            && let Some(true) = try_action(self, RAction::RapidSynthesis)
+        if clean_eff.stellar_steady_hand() > 0
+            && let Some(steps) = try_action(self, RAction::RapidSynthesis)
         {
-            ans = true;
+            return Some(steps);
         }
-        if !ans
-            && clean_eff.stellar_steady_hand_charges() > 0
-            && clean_eff.stellar_steady_hand() == 0
+        if clean_eff.heart_and_soul_active()
+            && let Some(steps) = try_action(self, RAction::IntensiveSynthesis)
+        {
+            return Some(steps);
+        }
+        let can_ssh =
+            clean_eff.stellar_steady_hand_charges() > 0 && clean_eff.stellar_steady_hand() == 0;
+        if can_ssh
             && dur <= 10
-            && let Some(true) = try_action(self, RAction::StellarSteadyHand)
+            && let Some(steps) = try_action(self, RAction::StellarSteadyHand)
         {
-            ans = true;
-        }
-        if !ans {
-            let base_list = if dur <= 10 {
-                &ORDERED_LOW_DUR_ACTIONS
-            } else {
-                &ORDERED_NORMAL_ACTIONS
-            };
-            for &action in base_list {
-                if let Some(true) = try_action(self, action) {
-                    ans = true;
-                    break;
-                }
-            }
-        }
-        if !ans
-            && clean_eff.stellar_steady_hand_charges() > 0
-            && clean_eff.stellar_steady_hand() == 0
-            && dur > 10
-            && let Some(true) = try_action(self, RAction::StellarSteadyHand)
-        {
-            ans = true;
+            return Some(steps);
         }
 
-        if self.bounded_cache.len() < BOUNDED_CACHE_CAP {
-            self.bounded_cache.insert(bkey, ans);
+        let base_list = if dur <= 10 {
+            &ORDERED_LOW_DUR_ACTIONS
+        } else {
+            &ORDERED_NORMAL_ACTIONS
+        };
+        for &action in base_list {
+            if let Some(steps) = try_action(self, action) {
+                return Some(steps);
+            }
         }
-        ans
+        if can_ssh
+            && dur > 10
+            && let Some(steps) = try_action(self, RAction::StellarSteadyHand)
+        {
+            return Some(steps);
+        }
+        self.add_ub(key, cp, needed - 1, steps_left);
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -704,32 +582,56 @@ impl CoreFinishSolver {
         is_step_zero: bool,
         steps_left: u8,
     ) -> bool {
+        let key = FinishKey {
+            dur: i32::from(durability),
+            cp: i32::from(cp),
+            muscle_memory,
+            waste_not,
+            veneration,
+            manipulation,
+            stellar_steady_hand,
+            tp_active,
+            tp_used,
+            ssh_charges,
+            step0: is_step_zero,
+        };
+        self.can_reach_key(key, needed_progress, u32::from(steps_left), false)
+    }
+
+    pub fn can_reach_key(
+        &mut self,
+        key: FinishKey,
+        needed: u16,
+        steps_left: u32,
+        intensive: bool,
+    ) -> bool {
         let eff = Effects::new()
-            .with_muscle_memory(muscle_memory.min(7))
-            .with_waste_not(waste_not.min(15))
-            .with_veneration(veneration.min(7))
-            .with_manipulation(manipulation.min(15))
-            .with_stellar_steady_hand(stellar_steady_hand.min(3))
-            .with_stellar_steady_hand_charges(ssh_charges)
-            .with_trained_perfection_active(tp_active)
-            .with_trained_perfection_available(!tp_used)
-            .with_combo(if is_step_zero {
+            .with_muscle_memory(key.muscle_memory.min(7))
+            .with_waste_not(key.waste_not.min(15))
+            .with_veneration(key.veneration.min(7))
+            .with_manipulation(key.manipulation.min(15))
+            .with_stellar_steady_hand(key.stellar_steady_hand.min(3))
+            .with_stellar_steady_hand_charges(key.ssh_charges)
+            .with_trained_perfection_active(key.tp_active)
+            .with_trained_perfection_available(!key.tp_used)
+            .with_heart_and_soul_active(intensive)
+            .with_combo(if key.step0 {
                 Combo::SynthesisBegin
             } else {
                 Combo::None
-            })
-            .strip_quality_effects();
-        if steps_left < 20 {
-            self.can_reach_bounded(durability, cp, eff, u32::from(needed_progress), steps_left)
-        } else {
-            self.can_reach(durability, cp, eff, u32::from(needed_progress))
-        }
+            });
+        self.reach_steps(
+            key.dur.clamp(0, 65535) as u16,
+            key.cp.clamp(0, 65535) as u16,
+            eff,
+            u32::from(needed),
+            steps_left,
+        )
+        .is_some()
     }
 }
 
-/// High-level FinishSolver matching Python `craftzero.search.finish_solver.FinishSolver` verbatim,
-/// including `FinalAppraisal > 0`, `upper_bound` for encoder feature `[119]`, `safe_action_mask`,
-/// and deterministic `find_finish_sequence`.
+/// Progress feasibility, safe actions and deterministic Normal-condition finish sequences.
 pub struct FinishSolver {
     ctx: SimContext,
     target: i32,
@@ -744,10 +646,6 @@ pub struct FinishSolver {
     mb_no_ssh: i32,
     mb_ssh: i32,
     core: Option<CoreFinishSolver>,
-    lb_py: FxHashMap<FinishKey, i32>,
-    ub_py: FxHashMap<FinishKey, i32>,
-    bounded_py: FxHashMap<(FinishKey, i32, i32), bool>,
-    fa_cache: FxHashMap<FaCacheKey, bool>,
     can_finish_memo: FxHashMap<CanFinishMemoKey, bool>,
     safe_mask_cache: FxHashMap<SafeMaskCacheKey, ([bool; NUM_ACTIONS], bool)>,
 }
@@ -825,13 +723,14 @@ impl FinishSolver {
         let mb_ssh = mb_no_ssh.max(p_rapid + 2);
 
         let core = if target <= 65535 && ctx.recipe.durability >= 0 {
-            Some(CoreFinishSolver::new(
+            Some(CoreFinishSolver::new_with_manipulation(
                 ctx.stats.cp.clamp(0, 65535) as u16,
                 ctx.recipe.durability.clamp(0, 65535) as u16,
                 target.clamp(0, 65535) as u16,
                 ctx.base_progress.clamp(0, 65535) as u16,
                 ctx.stats.level,
                 ctx.recipe.stellar_steady_hand_charges,
+                ctx.stats.manipulation,
             ))
         } else {
             None
@@ -851,10 +750,6 @@ impl FinishSolver {
             mb_no_ssh,
             mb_ssh,
             core,
-            lb_py: FxHashMap::default(),
-            ub_py: FxHashMap::default(),
-            bounded_py: FxHashMap::default(),
-            fa_cache: FxHashMap::default(),
             can_finish_memo: FxHashMap::default(),
             safe_mask_cache: FxHashMap::default(),
         }
@@ -909,71 +804,44 @@ impl FinishSolver {
         min_term + extra
     }
 
-    fn candidate_actions(key: FinishKey, fa: u8) -> Vec<Action> {
-        let mut acts = Vec::with_capacity(15);
-        if key.step0 {
+    fn candidate_actions(state: &SimState) -> Vec<Action> {
+        let mut acts = Vec::with_capacity(16);
+        if state.step == 0 {
             acts.push(Action::MuscleMemory);
         }
-        if key.stellar_steady_hand > 0 {
+        if state.stellar_steady_hand > 0 {
             acts.push(Action::RapidSynthesis);
         }
-        if key.ssh_charges > 0 && key.stellar_steady_hand == 0 {
+        if state.stellar_steady_hand_charges > 0 && state.stellar_steady_hand == 0 {
             acts.push(Action::StellarSteadyHand);
         }
+        if state.heart_and_soul_active {
+            acts.push(Action::IntensiveSynthesis);
+        }
         acts.extend_from_slice(&FINISH_BASE_ACTIONS);
-        if fa > 0 {
+        if state.final_appraisal > 0 {
             acts.push(Action::Observe);
+        }
+        if !state.heart_and_soul_active && !state.heart_and_soul_used {
+            acts.push(Action::HeartAndSoul);
         }
         acts
     }
 
     #[inline]
-    fn norm_state(key: FinishKey, progress: i32, step: i32, fa: u8) -> SimState {
-        SimState {
-            step,
-            progress,
-            quality: 0,
-            durability: key.dur,
-            cp: key.cp,
-            condition: Condition::Normal as u8,
-            muscle_memory: key.muscle_memory,
-            waste_not: key.waste_not,
-            veneration: key.veneration,
-            manipulation: key.manipulation,
-            final_appraisal: fa,
-            stellar_steady_hand: key.stellar_steady_hand,
-            trained_perfection_active: key.tp_active,
-            trained_perfection_used: key.tp_used,
-            stellar_steady_hand_charges: key.ssh_charges,
-            combo: 0,
-            ..SimState::default()
+    fn memo_key(&self, state: &SimState) -> CanFinishMemoKey {
+        // Heart and Soul costs no step or CP and only Intensive Synthesis consumes
+        // it in the reduced Normal-condition action set.
+        let intensive = state.cp >= 6
+            && (state.heart_and_soul_active
+                || is_action_legal(state, &self.ctx, Action::HeartAndSoul, false));
+        CanFinishMemoKey {
+            state: FinishKey::from_state(state),
+            needed: self.target - state.progress,
+            steps_left: self.ctx.max_steps - state.step,
+            final_appraisal: state.final_appraisal,
+            intensive,
         }
-    }
-
-    #[inline]
-    fn can_use_core(&self, state: &SimState, needed: i32, steps_left: i32) -> bool {
-        self.core.is_some()
-            && state.final_appraisal == 0
-            && steps_left >= 1
-            && needed >= 0
-            && needed <= 65535
-            && state.stellar_steady_hand <= 3
-            && state.muscle_memory <= 7
-            && state.waste_not <= 15
-            && state.veneration <= 7
-            && state.manipulation <= 15
-    }
-
-    #[inline]
-    fn can_use_core_key(&self, key: FinishKey, needed: i32) -> bool {
-        self.core.is_some()
-            && needed >= 0
-            && needed <= 65535
-            && key.stellar_steady_hand <= 3
-            && key.muscle_memory <= 7
-            && key.waste_not <= 15
-            && key.veneration <= 7
-            && key.manipulation <= 15
     }
 
     pub fn can_finish(&mut self, state: &SimState) -> bool {
@@ -983,286 +851,51 @@ impl FinishSolver {
         if state.durability <= 0 || state.step >= self.ctx.max_steps {
             return false;
         }
-
-        let needed = self.target - state.progress;
-        let steps_left = self.ctx.max_steps - state.step;
+        let key = self.memo_key(state);
         if state.final_appraisal == 0 && self.p_basic > 0 {
-            let basic_hits = steps_left.min((state.durability + 9) / 10);
-            if basic_hits * self.p_basic >= needed {
+            let basic_hits = key.steps_left.min((state.durability + 9) / 10);
+            if basic_hits * self.p_basic >= key.needed {
                 return true;
             }
         }
-
-        if self.can_use_core(state, needed, steps_left) {
-            let s_cap = if steps_left < 20 {
-                steps_left as u8
-            } else {
-                255
-            };
-            let mkey = CanFinishMemoKey {
-                needed: needed as u16,
-                dur: state.durability.clamp(0, 65535) as u16,
-                cp: state.cp.clamp(0, 65535) as u16,
-                mume: state.muscle_memory,
-                wn: state.waste_not,
-                ven: state.veneration,
-                manip: state.manipulation,
-                ssh: state.stellar_steady_hand,
-                tp_active: state.trained_perfection_active,
-                tp_used: state.trained_perfection_used,
-                ssh_charges: state.stellar_steady_hand_charges,
-                step0: state.step == 0,
-                s_cap,
-            };
-            if let Some(&cached) = self.can_finish_memo.get(&mkey) {
-                return cached;
-            }
-            let ans = self.core.as_mut().unwrap().can_reach_raw(
-                mkey.dur,
-                mkey.cp,
-                mkey.needed,
-                mkey.mume,
-                mkey.wn,
-                mkey.ven,
-                mkey.manip,
-                mkey.ssh,
-                mkey.tp_active,
-                mkey.tp_used,
-                mkey.ssh_charges,
-                mkey.step0,
-                s_cap,
-            );
-            if self.can_finish_memo.len() < CAN_FINISH_MEMO_CAP {
-                self.can_finish_memo.insert(mkey, ans);
-            }
-            return ans;
-        }
-
-        let key = FinishKey::from_state(state);
-        if state.final_appraisal > 0 {
-            return self.can_reach_fa(key, state.final_appraisal, needed, steps_left);
-        }
-        if steps_left < 20 {
-            return self.can_reach_bounded_py(key, needed, steps_left);
-        }
-        self.can_reach_unbounded_py(key, needed)
-    }
-
-    fn can_reach_unbounded_py(&mut self, key: FinishKey, needed: i32) -> bool {
-        if needed <= 0 {
-            return true;
-        }
-        if key.dur <= 0 {
-            return false;
-        }
-        if self.lb_py.get(&key).copied().unwrap_or(-1) >= needed {
-            return true;
-        }
-        if self.ub_py.get(&key).copied().unwrap_or(i32::MAX) < needed {
-            return false;
-        }
-        if self.upper_bound_key(key) < needed {
-            return false;
-        }
-
-        let st = Self::norm_state(key, 0, i32::from(!key.step0), 0);
-        for act in Self::candidate_actions(key, 0) {
-            if act == Action::ImmaculateMend && st.durability + 30 >= self.max_dur {
-                continue;
-            }
-            if !is_action_legal(&st, &self.ctx, act, true) {
-                continue;
-            }
-            let ns = apply_action_outcome(&st, &self.ctx, act, true);
-            let gain = ns.progress;
-            if gain >= needed {
-                let entry = self.lb_py.entry(key).or_insert(0);
-                *entry = (*entry).max(gain);
-                return true;
-            }
-            if ns.durability <= 0 {
-                continue;
-            }
-            if self.can_reach_unbounded_py(FinishKey::from_state(&ns), needed - gain) {
-                let entry = self.lb_py.entry(key).or_insert(0);
-                *entry = (*entry).max(needed);
-                return true;
-            }
-        }
-        let prev_ub = self.ub_py.get(&key).copied().unwrap_or(i32::MAX);
-        if needed - 1 < prev_ub {
-            self.ub_py.insert(key, needed - 1);
-        }
-        false
-    }
-
-    fn can_reach_bounded_py(&mut self, key: FinishKey, needed: i32, steps_left: i32) -> bool {
-        if needed <= 0 {
-            return true;
-        }
-        if key.dur <= 0 || steps_left <= 0 {
-            return false;
-        }
-        if steps_left >= 20 {
-            if self.can_use_core_key(key, needed) {
-                return self.core.as_mut().unwrap().can_reach_raw(
-                    key.dur.clamp(0, 65535) as u16,
-                    key.cp.clamp(0, 65535) as u16,
-                    needed as u16,
-                    key.muscle_memory,
-                    key.waste_not,
-                    key.veneration,
-                    key.manipulation,
-                    key.stellar_steady_hand,
-                    key.tp_active,
-                    key.tp_used,
-                    key.ssh_charges,
-                    key.step0,
-                    255,
-                );
-            }
-            return self.can_reach_unbounded_py(key, needed);
-        }
-        if self.can_use_core_key(key, needed) {
-            return self.core.as_mut().unwrap().can_reach_raw(
-                key.dur.clamp(0, 65535) as u16,
-                key.cp.clamp(0, 65535) as u16,
-                needed as u16,
-                key.muscle_memory,
-                key.waste_not,
-                key.veneration,
-                key.manipulation,
-                key.stellar_steady_hand,
-                key.tp_active,
-                key.tp_used,
-                key.ssh_charges,
-                key.step0,
-                steps_left as u8,
-            );
-        }
-        if self.upper_bound_key(key) < needed {
-            return false;
-        }
-        if self.ub_py.get(&key).copied().unwrap_or(i32::MAX) < needed {
-            return false;
-        }
-        let bkey = (key, needed, steps_left);
-        if let Some(&cached) = self.bounded_py.get(&bkey) {
-            return cached;
-        }
-        let st = Self::norm_state(key, 0, i32::from(!key.step0), 0);
-        for act in Self::candidate_actions(key, 0) {
-            if act == Action::ImmaculateMend && st.durability + 30 >= self.max_dur {
-                continue;
-            }
-            if !is_action_legal(&st, &self.ctx, act, true) {
-                continue;
-            }
-            let ns = apply_action_outcome(&st, &self.ctx, act, true);
-            let gain = ns.progress;
-            if gain >= needed {
-                self.bounded_py.insert(bkey, true);
-                return true;
-            }
-            if ns.durability <= 0 {
-                continue;
-            }
-            if self.can_reach_bounded_py(FinishKey::from_state(&ns), needed - gain, steps_left - 1)
-            {
-                self.bounded_py.insert(bkey, true);
-                return true;
-            }
-        }
-        self.bounded_py.insert(bkey, false);
-        false
-    }
-
-    fn can_reach_fa(&mut self, key: FinishKey, fa: u8, needed: i32, steps_left: i32) -> bool {
-        if needed <= 0 {
-            return true;
-        }
-        if key.dur <= 0 || steps_left <= 0 {
-            return false;
-        }
-        if fa == 0 {
-            return self.can_reach_bounded_py(key, needed, steps_left);
-        }
-        if self.upper_bound_key(key) < needed {
-            return false;
-        }
-        if steps_left >= 20 && self.can_use_core_key(key, needed) {
-            let ok = self.core.as_mut().unwrap().can_reach_raw(
-                key.dur.clamp(0, 65535) as u16,
-                key.cp.clamp(0, 65535) as u16,
-                needed as u16,
-                key.muscle_memory,
-                key.waste_not,
-                key.veneration,
-                key.manipulation,
-                key.stellar_steady_hand,
-                key.tp_active,
-                key.tp_used,
-                key.ssh_charges,
-                key.step0,
-                255,
-            );
-            if !ok {
-                return false;
-            }
-        }
-
-        let steps_capped = steps_left.min(20) as u8;
-        let fkey = FaCacheKey {
-            needed,
-            fk: key,
-            fa,
-            steps_capped,
-        };
-        if let Some(&cached) = self.fa_cache.get(&fkey) {
+        if let Some(&cached) = self.can_finish_memo.get(&key) {
             return cached;
         }
 
-        let step = if key.step0 {
-            0
+        let answer = if let Some(core) = &mut self.core
+            && state.final_appraisal == 0
+            && (0..=65535).contains(&key.needed)
+            && state.stellar_steady_hand <= 3
+            && state.muscle_memory <= 7
+            && state.waste_not <= 15
+            && state.veneration <= 7
+            && state.manipulation <= 15
+        {
+            core.can_reach_key(
+                key.state,
+                key.needed as u16,
+                key.steps_left as u32,
+                key.intensive,
+            )
+        } else if !key.intensive && self.upper_bound_key(key.state) < key.needed {
+            false
         } else {
-            (self.ctx.max_steps - steps_left).max(0)
+            let normal = state.with_condition(Condition::Normal as u8);
+            Self::candidate_actions(&normal).into_iter().any(|act| {
+                if act == Action::ImmaculateMend && normal.durability + 30 >= self.max_dur {
+                    return false;
+                }
+                if !is_action_legal(&normal, &self.ctx, act, true) {
+                    return false;
+                }
+                let next = apply_action_outcome(&normal, &self.ctx, act, true);
+                self.can_finish(&next)
+            })
         };
-        let st = Self::norm_state(key, self.target - needed, step, fa);
-
-        for act in Self::candidate_actions(key, fa) {
-            if act == Action::ImmaculateMend && st.durability + 30 >= self.max_dur {
-                continue;
-            }
-            if !is_action_legal(&st, &self.ctx, act, true) {
-                continue;
-            }
-            let ns = apply_action_outcome(&st, &self.ctx, act, true);
-            if ns.progress >= self.target {
-                if self.fa_cache.len() < FA_CACHE_CAP {
-                    self.fa_cache.insert(fkey, true);
-                }
-                return true;
-            }
-            if ns.durability <= 0 {
-                continue;
-            }
-            let rem = self.target - ns.progress;
-            if self.can_reach_fa(
-                FinishKey::from_state(&ns),
-                ns.final_appraisal,
-                rem,
-                steps_left - 1,
-            ) {
-                if self.fa_cache.len() < FA_CACHE_CAP {
-                    self.fa_cache.insert(fkey, true);
-                }
-                return true;
-            }
+        if self.can_finish_memo.len() < CAN_FINISH_MEMO_CAP {
+            self.can_finish_memo.insert(key, answer);
         }
-        if self.fa_cache.len() < FA_CACHE_CAP {
-            self.fa_cache.insert(fkey, false);
-        }
-        false
+        answer
     }
 
     pub fn is_action_safe(&mut self, state: &SimState, action: Action) -> bool {
@@ -1307,23 +940,13 @@ impl FinishSolver {
 
         let sleft = self.ctx.max_steps - state.step;
         let skey = SafeMaskCacheKey {
-            progress: state.progress,
-            dur: state.durability,
-            cp: state.cp,
+            state: self.memo_key(state),
             cond: state.condition,
-            mume: state.muscle_memory,
-            wn: state.waste_not,
-            ven: state.veneration,
-            manip: state.manipulation,
-            fa: state.final_appraisal,
-            ssh: state.stellar_steady_hand,
-            tp_active: state.trained_perfection_active,
-            tp_used: state.trained_perfection_used,
-            ssh_charges: state.stellar_steady_hand_charges,
+            hs_active: state.heart_and_soul_active,
+            hs_used: state.heart_and_soul_used,
+            delineations_left: self.ctx.stats.delineations - state.delineations_used(),
             expedience: state.expedience_active,
             combo: state.combo,
-            step0: state.step == 0,
-            sleft_capped: sleft.min(23),
             miracle_us: state.material_miracle_remaining_us,
             mask_bits: mask_to_u64(&base_mask),
         };
@@ -1363,7 +986,8 @@ impl FinishSolver {
                                   check_actions: &[Action]|
                  -> Option<([bool; NUM_ACTIONS], bool)> {
                     let margin = SimState {
-                        step: 1,
+                        step: state.step + 1,
+                        heart_and_soul_used: true,
                         progress: state.progress,
                         quality: 0,
                         durability: state.durability - dur_sub,
@@ -1416,7 +1040,7 @@ impl FinishSolver {
 
         let mut safe_mask = [false; NUM_ACTIONS];
         if use_fast_paths {
-            let mut seen_branch: FxHashMap<SeenBranchKey, bool> = FxHashMap::default();
+            let mut seen_branch: FxHashMap<CanFinishMemoKey, bool> = FxHashMap::default();
             for (idx, &legal) in base_mask.iter().enumerate() {
                 if !legal {
                     continue;
@@ -1440,23 +1064,7 @@ impl FinishSolver {
                         ok = false;
                         break;
                     }
-                    let sleft_n = self.ctx.max_steps - nxt.step;
-                    let bkey = SeenBranchKey {
-                        progress: nxt.progress,
-                        dur: nxt.durability,
-                        cp: nxt.cp,
-                        mume: nxt.muscle_memory,
-                        wn: nxt.waste_not,
-                        ven: nxt.veneration,
-                        manip: nxt.manipulation,
-                        fa: nxt.final_appraisal,
-                        ssh: nxt.stellar_steady_hand,
-                        tp_active: nxt.trained_perfection_active,
-                        tp_used: nxt.trained_perfection_used,
-                        ssh_charges: nxt.stellar_steady_hand_charges,
-                        step0: nxt.step == 0,
-                        sleft_capped: sleft_n.min(20),
-                    };
+                    let bkey = self.memo_key(&nxt);
                     let branch_ok = match seen_branch.get(&bkey) {
                         Some(&v) => v,
                         None => {
@@ -1510,9 +1118,8 @@ impl FinishSolver {
             if cur.durability <= 0 || steps_left <= 0 {
                 return None;
             }
-            let key = FinishKey::from_state(&cur);
             let mut chosen: Option<(Action, SimState)> = None;
-            for act in Self::candidate_actions(key, cur.final_appraisal) {
+            for act in Self::candidate_actions(&cur) {
                 if act == Action::ImmaculateMend && cur.durability + 30 >= self.max_dur {
                     continue;
                 }
@@ -1524,7 +1131,7 @@ impl FinishSolver {
                     chosen = Some((act, ns));
                     break;
                 }
-                if ns.durability <= 0 || steps_left - 1 <= 0 {
+                if ns.durability <= 0 || ns.step >= self.ctx.max_steps {
                     continue;
                 }
                 if self.can_finish(&ns) {

@@ -6,7 +6,10 @@ pub fn fixed_advice(
     ctx: &SimContext,
     oracle: &ScenarioOracle,
 ) -> Option<(Action, &'static str)> {
-    if state.quality < ctx.target_quality && is_action_legal(state, ctx, Action::TrainedEye, true) {
+    if state.quality < ctx.target_quality
+        && is_action_legal(state, ctx, Action::TrainedEye, true)
+        && oracle.finish_can_finish(&apply_action_outcome(state, ctx, Action::TrainedEye, true))
+    {
         return Some((Action::TrainedEye, "opener"));
     }
     if state.quality >= ctx.target_quality {

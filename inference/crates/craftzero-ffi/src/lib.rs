@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
-use craftzero_core::CoreFinishSolver;
+use craftzero_core::{CoreFinishSolver, FinishKey};
 use raphael_sim::{
     Action, ActionError, ActionMask, Combo, Condition, Effects, HeartAndSoul, ImmaculateMend,
     Manipulation, MasterMend, QuickInnovation, Settings, SimulationState, SpecialQualityState,
@@ -727,13 +727,35 @@ pub extern "C" fn finish_solver_new(
     job_level: u8,
     ssh_charges: u8,
 ) -> *mut CoreFinishSolver {
-    Box::into_raw(Box::new(CoreFinishSolver::new(
+    finish_solver_new_v2(
         max_cp,
         max_durability,
         max_progress,
         base_progress,
         job_level,
         ssh_charges,
+        1,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn finish_solver_new_v2(
+    max_cp: u16,
+    max_durability: u16,
+    max_progress: u16,
+    base_progress: u16,
+    job_level: u8,
+    ssh_charges: u8,
+    allow_manipulation: u8,
+) -> *mut CoreFinishSolver {
+    Box::into_raw(Box::new(CoreFinishSolver::new_with_manipulation(
+        max_cp,
+        max_durability,
+        max_progress,
+        base_progress,
+        job_level,
+        ssh_charges,
+        allow_manipulation != 0,
     )))
 }
 
@@ -764,25 +786,64 @@ pub unsafe extern "C" fn finish_solver_can_reach(
     is_step_zero: u8,
     steps_left: u8,
 ) -> u8 {
+    unsafe {
+        finish_solver_can_reach_v2(
+            ptr,
+            durability,
+            cp,
+            needed_progress,
+            muscle_memory,
+            waste_not,
+            veneration,
+            manipulation,
+            stellar_steady_hand,
+            tp_active,
+            tp_used,
+            ssh_charges,
+            is_step_zero,
+            u32::from(steps_left),
+            0,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn finish_solver_can_reach_v2(
+    ptr: *mut CoreFinishSolver,
+    durability: u16,
+    cp: u16,
+    needed_progress: u16,
+    muscle_memory: u8,
+    waste_not: u8,
+    veneration: u8,
+    manipulation: u8,
+    stellar_steady_hand: u8,
+    tp_active: u8,
+    tp_used: u8,
+    ssh_charges: u8,
+    is_step_zero: u8,
+    steps_left: u32,
+    intensive: u8,
+) -> u8 {
     if ptr.is_null() {
         return 0;
     }
     let solver = unsafe { &mut *ptr };
-    u8::from(solver.can_reach_raw(
-        durability,
-        cp,
-        needed_progress,
+    let key = FinishKey {
+        dur: i32::from(durability),
+        cp: i32::from(cp),
         muscle_memory,
         waste_not,
         veneration,
         manipulation,
         stellar_steady_hand,
-        tp_active != 0,
-        tp_used != 0,
+        tp_active: tp_active != 0,
+        tp_used: tp_used != 0,
         ssh_charges,
-        is_step_zero != 0,
-        steps_left,
-    ))
+        step0: is_step_zero != 0,
+    };
+    u8::from(solver.can_reach_key(key, needed_progress, steps_left, intensive != 0))
 }
 
 #[repr(C)]

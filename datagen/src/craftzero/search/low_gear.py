@@ -44,31 +44,19 @@ def _is_one_step_endgame_hopeless(state: SimState, ctx: SimContext) -> bool:
     tq = ctx.target_quality
     if state.quality >= tq or state.progress >= ctx.recipe.progress:
         return False
-    one_step_left = state.step >= ctx.max_steps - 1
-    dur_trapped = (
-        state.durability <= 5
-        and state.manipulation == 0
-        and state.cp < 68
-        and not state.trained_perfection_active
-        and state.trained_perfection_used
-        and not state.heart_and_soul_active
-    )
-    if not (one_step_left or dur_trapped):
+    # Zero-step actions can still improve the final touch or reroll the condition.
+    if (
+        state.step < ctx.max_steps - 1
+        or is_action_legal(state, ctx, Action.QUICK_INNOVATION)
+        or is_action_legal(state, ctx, Action.CAREFUL_OBSERVATION)
+    ):
         return False
 
     rem_prog = ctx.recipe.progress - state.progress
     max_gain = 0
     if is_action_legal(state, ctx, Action.DELICATE_SYNTHESIS, prune_noop=False):
         if preview_progress_gain(state, ctx, Action.DELICATE_SYNTHESIS) >= rem_prog:
-            q_gain = preview_quality_gain(state, ctx, Action.DELICATE_SYNTHESIS)
-            # Conservatively account for optional 0-step QuickInnovation if usable before finishing.
-            if (
-                not one_step_left
-                and state.innovation == 0
-                and is_action_legal(state, ctx, Action.QUICK_INNOVATION, prune_noop=False)
-            ):
-                q_gain = int(math.ceil(q_gain * 1.6))
-            max_gain = max(max_gain, q_gain)
+            max_gain = preview_quality_gain(state, ctx, Action.DELICATE_SYNTHESIS)
     return (state.quality + max_gain) < tq
 
 
