@@ -790,55 +790,82 @@ impl FinishSolver {
 
     pub fn save_cache<W: std::io::Write>(&self, w: &mut W) -> std::io::Result<()> {
         use crate::cache_io::*;
-        write_opt_u16(w, self.cp_for_guaranteed_finish)?;
-        let len = u32::try_from(self.solved_states.len()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "finish states overflow")
-        })?;
-        write_u32(w, len)?;
-        for (&(dur, eff), entry) in &self.solved_states {
-            write_u16(w, dur)?;
-            write_u64(w, eff.into_bits())?;
-            write_opt_u16(w, entry.max_solved_cp)?;
-            let blen = u32::try_from(entry.breakpoints.len()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "breakpoints overflow")
-            })?;
-            write_u32(w, blen)?;
-            for bp in &entry.breakpoints {
-                write_u16(w, bp.cp)?;
-                write_u16(w, bp.progress)?;
+        let mut raw = Vec::with_capacity(self.solved_states.len() * 32 + 16);
+        match self.cp_for_guaranteed_finish {
+            None => raw.push(0),
+            Some(v) => {
+                raw.push(1);
+                raw.extend_from_slice(&v.to_le_bytes());
             }
         }
-        Ok(())
+        let len = u32::try_from(self.solved_states.len())
+            .map_err(|_| invalid_data("finish states overflow"))?;
+        put_varint(&mut raw, len);
+        let mut entries: Vec<(&(u16, Effects), &CpProgressBreakpoints)> =
+            self.solved_states.iter().collect();
+        entries.sort_unstable_by_key(|&(&(dur, eff), _)| (dur, eff.into_bits()));
+        for (&(dur, eff), entry) in entries {
+            raw.extend_from_slice(&dur.to_le_bytes());
+            raw.extend_from_slice(&eff.into_bits().to_le_bytes());
+            match entry.max_solved_cp {
+                None => raw.push(0),
+                Some(v) => {
+                    raw.push(1);
+                    raw.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            let blen = u32::try_from(entry.breakpoints.len())
+                .map_err(|_| invalid_data("breakpoints overflow"))?;
+            put_varint(&mut raw, blen);
+            let mut last_cp = 0u16;
+            let mut last_prog = 0u16;
+            for bp in &entry.breakpoints {
+                put_u16_fast(&mut raw, bp.cp.wrapping_sub(last_cp));
+                put_u16_fast(&mut raw, bp.progress.wrapping_sub(last_prog));
+                last_cp = bp.cp;
+                last_prog = bp.progress;
+            }
+        }
+        write_zstd_block(w, &raw)
     }
 
     pub fn load_cache<R: std::io::Read>(&mut self, r: &mut R) -> std::io::Result<()> {
         use crate::cache_io::*;
-        self.cp_for_guaranteed_finish = read_opt_u16(r)?;
-        let len = read_u32(r)? as usize;
+        let raw = read_zstd_block(r)?;
+        let mut pos = 0usize;
+        self.cp_for_guaranteed_finish = match get_u8_slice(&raw, &mut pos)? {
+            0 => None,
+            1 => Some(get_u16_slice(&raw, &mut pos)?),
+            _ => return Err(invalid_data("invalid opt_u16 tag in finish cache")),
+        };
+        let len = get_varint(&raw, &mut pos)? as usize;
         if len > 5_000_000 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "implausible finish states len",
-            ));
+            return Err(invalid_data("implausible finish states len"));
         }
         self.solved_states.clear();
         self.solved_states.reserve(len);
         for _ in 0..len {
-            let dur = read_u16(r)?;
-            let eff = Effects::from_bits(read_u64(r)?);
-            let max_solved_cp = read_opt_u16(r)?;
-            let blen = read_u32(r)? as usize;
+            let dur = get_u16_slice(&raw, &mut pos)?;
+            let eff = Effects::from_bits(get_u64_slice(&raw, &mut pos)?);
+            let max_solved_cp = match get_u8_slice(&raw, &mut pos)? {
+                0 => None,
+                1 => Some(get_u16_slice(&raw, &mut pos)?),
+                _ => return Err(invalid_data("invalid max_solved_cp tag in finish cache")),
+            };
+            let blen = get_varint(&raw, &mut pos)? as usize;
             if blen > 100_000 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "implausible breakpoints len",
-                ));
+                return Err(invalid_data("implausible breakpoints len"));
             }
             let mut breakpoints = Vec::with_capacity(blen);
+            let mut last_cp = 0u16;
+            let mut last_prog = 0u16;
             for _ in 0..blen {
-                let cp = read_u16(r)?;
-                let progress = read_u16(r)?;
-                breakpoints.push(Breakpoint { cp, progress });
+                last_cp = last_cp.wrapping_add(get_u16_fast(&raw, &mut pos)?);
+                last_prog = last_prog.wrapping_add(get_u16_fast(&raw, &mut pos)?);
+                breakpoints.push(Breakpoint {
+                    cp: last_cp,
+                    progress: last_prog,
+                });
             }
             self.solved_states.insert(
                 (dur, eff),

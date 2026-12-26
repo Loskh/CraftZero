@@ -87,27 +87,57 @@ impl<'alloc> StepLbSolver<'alloc> {
         use crate::cache_io::*;
         write_opt_u8(w, self.precomputed_budget)?;
         write_opt_sim_state(w, self.precomputed_root)?;
-        let mut total_pvs = 0u64;
-        for pf in self.solved_states.values() {
-            total_pvs += pf.len() as u64;
-        }
-        write_u64(w, total_pvs)?;
-        let len = u32::try_from(self.solved_states.len()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "slb states overflow")
-        })?;
+        let len = u32::try_from(self.solved_states.len())
+            .map_err(|_| invalid_data("slb states overflow"))?;
         write_u32(w, len)?;
-        let mut scratch = Vec::new();
-        for pf in self.solved_states.values() {
-            write_pareto_bulk(w, pf, &mut scratch)?;
+        if self.solved_states.is_empty() {
+            return Ok(());
         }
-        for (st, pf) in &self.solved_states {
-            write_u8(w, st.steps_budget.get())?;
-            write_u16(w, st.durability)?;
-            write_u64(w, st.effects.into_bits())?;
-            let plen = u32::try_from(pf.len()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "slb pf len overflow")
-            })?;
-            write_u32(w, plen)?;
+
+        let mut max_p = 0u16;
+        for pf in self.solved_states.values() {
+            if let Some(last) = pf.as_slice().last() {
+                max_p = max_p.max(last.progress);
+            }
+        }
+        let mut seen_p = vec![false; usize::from(max_p) + 1];
+        for pf in self.solved_states.values() {
+            for &pv in pf.as_slice() {
+                seen_p[usize::from(pv.progress)] = true;
+            }
+        }
+        let mut idx_to_prog = Vec::new();
+        let mut prog_to_idx = vec![0u16; usize::from(max_p) + 1];
+        for (p, &seen) in seen_p.iter().enumerate() {
+            if seen {
+                prog_to_idx[p] = idx_to_prog.len() as u16;
+                idx_to_prog.push(p as u16);
+            }
+        }
+        write_u16_dict(w, &idx_to_prog)?;
+
+        let mut entries: Vec<(&ReducedState, &&'alloc ParetoFront)> =
+            self.solved_states.iter().collect();
+        entries.sort_unstable_by_key(|(st, _)| {
+            (st.steps_budget.get(), st.durability, st.effects.into_bits())
+        });
+
+        const BLOCK_STATES: usize = 4096;
+        let blocks: Vec<std::io::Result<(u32, Vec<u8>)>> = entries
+            .par_chunks(BLOCK_STATES)
+            .map(|chunk| encode_slb_block(chunk, &prog_to_idx))
+            .collect();
+
+        let num_blocks =
+            u32::try_from(blocks.len()).map_err(|_| invalid_data("slb blocks overflow"))?;
+        write_u32(w, num_blocks)?;
+        for blk in blocks {
+            let (ulen, comp) = blk?;
+            let clen =
+                u32::try_from(comp.len()).map_err(|_| invalid_data("slb block len overflow"))?;
+            write_u32(w, ulen)?;
+            write_u32(w, clen)?;
+            w.write_all(&comp)?;
         }
         Ok(())
     }
@@ -116,66 +146,37 @@ impl<'alloc> StepLbSolver<'alloc> {
         use crate::cache_io::*;
         self.precomputed_budget = read_opt_u8(r)?;
         self.precomputed_root = read_opt_sim_state(r)?;
-        let total_pvs = read_u64(r)? as usize;
-        if total_pvs > 500_000_000 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "implausible slb total_pvs",
-            ));
-        }
         let len = read_u32(r)? as usize;
         if len > 10_000_000 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "implausible slb states len",
-            ));
+            return Err(invalid_data("implausible slb states len"));
         }
-        let all_pvs: &'alloc [ParetoValue] = if total_pvs > 0 {
-            let alloc = self.context.allocator.get();
-            let slab = alloc
-                .alloc_slice_fill(total_pvs, ParetoValue::default())
-                .into_mut();
-            read_pareto_bulk(r, slab)?;
-            &*slab
-        } else {
-            &[]
-        };
-        let mut cursor = 0usize;
         self.solved_states.clear();
+        if len == 0 {
+            return Ok(());
+        }
+
+        let idx_to_prog = read_u16_dict(r)?;
+        let num_blocks = read_u32(r)? as usize;
+        if num_blocks > 1_000_000 {
+            return Err(invalid_data("implausible slb num_blocks"));
+        }
+        let mut comp_blocks = Vec::with_capacity(num_blocks);
+        for _ in 0..num_blocks {
+            comp_blocks.push(read_zstd_block_raw(r)?);
+        }
+
+        let allocator = self.context.allocator;
+        let decoded_blocks: Vec<std::io::Result<Vec<(ReducedState, &'alloc ParetoFront)>>> =
+            comp_blocks
+                .par_iter()
+                .map(|(ulen, comp)| decode_slb_block(*ulen, comp, &idx_to_prog, allocator))
+                .collect();
+
         self.solved_states.reserve(len);
-        for _ in 0..len {
-            let sb = NonZeroU8::new(read_u8(r)?).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "zero steps_budget in slb cache")
-            })?;
-            let durability = read_u16(r)?;
-            let effects = Effects::from_bits(read_u64(r)?);
-            let plen = read_u32(r)? as usize;
-            let end = cursor.checked_add(plen).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "slb cursor overflow")
-            })?;
-            if end > all_pvs.len() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "slb slab underflow",
-                ));
+        for blk in decoded_blocks {
+            for (st, pf) in blk? {
+                self.solved_states.insert(st, pf);
             }
-            let slice: &'alloc ParetoFront = all_pvs[cursor..end]
-                .try_into()
-                .map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "empty pareto front in slb cache",
-                    )
-                })?;
-            cursor = end;
-            self.solved_states.insert(
-                ReducedState {
-                    steps_budget: sb,
-                    durability,
-                    effects,
-                },
-                slice,
-            );
         }
         Ok(())
     }
@@ -346,6 +347,191 @@ impl<'alloc> StepLbSolver<'alloc> {
             values: self.solved_states.values().map(|value| value.len()).sum(),
         }
     }
+}
+
+fn encode_slb_block(
+    chunk: &[(&ReducedState, &&ParetoFront)],
+    prog_to_idx: &[u16],
+) -> std::io::Result<(u32, Vec<u8>)> {
+    use crate::cache_io::*;
+
+    let mut block_pvs = 0usize;
+    let mut meta = Vec::with_capacity(chunk.len() * 14);
+    let mut dp_stream = Vec::with_capacity(chunk.len() * 32);
+    let mut dq_stream = Vec::with_capacity(chunk.len() * 32);
+
+    let n_states = u32::try_from(chunk.len()).map_err(|_| invalid_data("slb chunk overflow"))?;
+    put_varint(&mut meta, n_states);
+    for (st, pf) in chunk {
+        let cur = pf.as_slice();
+        block_pvs += cur.len();
+        meta.push(st.steps_budget.get());
+        meta.extend_from_slice(&st.durability.to_le_bytes());
+        meta.extend_from_slice(&st.effects.into_bits().to_le_bytes());
+        let plen = u32::try_from(cur.len()).map_err(|_| invalid_data("slb pf len overflow"))?;
+        put_varint(&mut meta, plen);
+
+        let mut last_p_idx = 0u16;
+        let mut last_q = 0u16;
+        for (j, &pv) in cur.iter().enumerate() {
+            let p_idx = prog_to_idx[usize::from(pv.progress)];
+            if j == 0 {
+                put_u16_fast(&mut dp_stream, p_idx);
+                put_u16_fast(&mut dq_stream, pv.quality);
+            } else {
+                put_u16_fast(&mut dp_stream, p_idx - last_p_idx);
+                put_u16_fast(&mut dq_stream, last_q - pv.quality);
+            }
+            last_p_idx = p_idx;
+            last_q = pv.quality;
+        }
+    }
+
+    let mut raw = Vec::with_capacity(16 + meta.len() + dp_stream.len() + dq_stream.len());
+    raw.extend_from_slice(
+        &u32::try_from(block_pvs)
+            .map_err(|_| invalid_data("slb block_pvs overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(meta.len())
+            .map_err(|_| invalid_data("slb meta overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(dp_stream.len())
+            .map_err(|_| invalid_data("slb dp overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(dq_stream.len())
+            .map_err(|_| invalid_data("slb dq overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(&meta);
+    raw.extend_from_slice(&dp_stream);
+    raw.extend_from_slice(&dq_stream);
+
+    let ulen = u32::try_from(raw.len()).map_err(|_| invalid_data("slb raw block overflow"))?;
+    let comp = zstd::bulk::compress(&raw, CACHE_ZSTD_LEVEL)?;
+    Ok((ulen, comp))
+}
+
+fn decode_slb_block<'alloc>(
+    ulen: usize,
+    comp: &[u8],
+    idx_to_prog: &[u16],
+    allocator: &'alloc BumpPool,
+) -> std::io::Result<Vec<(ReducedState, &'alloc ParetoFront)>> {
+    use crate::cache_io::*;
+
+    let raw = zstd::bulk::decompress(comp, ulen)?;
+    if raw.len() != ulen || raw.len() < 16 {
+        return Err(invalid_data("slb block decompressed size mismatch"));
+    }
+
+    let mut hdr = 0usize;
+    let block_pvs = get_u32_slice(&raw, &mut hdr)? as usize;
+    let meta_len = get_u32_slice(&raw, &mut hdr)? as usize;
+    let dp_len = get_u32_slice(&raw, &mut hdr)? as usize;
+    let dq_len = get_u32_slice(&raw, &mut hdr)? as usize;
+
+    let expected_end = 16usize
+        .checked_add(meta_len)
+        .and_then(|x| x.checked_add(dp_len))
+        .and_then(|x| x.checked_add(dq_len))
+        .ok_or_else(|| invalid_data("slb block section overflow"))?;
+    if expected_end != raw.len() {
+        return Err(invalid_data("slb block section length mismatch"));
+    }
+    if block_pvs > 50_000_000 {
+        return Err(invalid_data("implausible slb block_pvs"));
+    }
+
+    let mut off = 16usize;
+    let meta = &raw[off..off + meta_len];
+    off += meta_len;
+    let dp_stream = &raw[off..off + dp_len];
+    off += dp_len;
+    let dq_stream = &raw[off..off + dq_len];
+
+    let mut m_pos = 0usize;
+    let mut p_pos = 0usize;
+    let mut q_pos = 0usize;
+
+    let alloc = allocator.get();
+    let slab_mut: &'alloc mut [ParetoValue] = if block_pvs > 0 {
+        alloc
+            .alloc_slice_fill(block_pvs, ParetoValue::default())
+            .into_mut()
+    } else {
+        &mut []
+    };
+    let mut cursor = 0usize;
+
+    let n_states = get_varint(meta, &mut m_pos)? as usize;
+    let mut parsed: Vec<(ReducedState, usize, usize)> = Vec::with_capacity(n_states);
+
+    for _ in 0..n_states {
+        let sb = NonZeroU8::new(get_u8_slice(meta, &mut m_pos)?)
+            .ok_or_else(|| invalid_data("zero steps_budget in slb cache"))?;
+        let durability = get_u16_slice(meta, &mut m_pos)?;
+        let effects = Effects::from_bits(get_u64_slice(meta, &mut m_pos)?);
+        let plen = get_varint(meta, &mut m_pos)? as usize;
+        if plen == 0 {
+            return Err(invalid_data("empty pareto front in slb cache"));
+        }
+        let start = cursor;
+        let end = start
+            .checked_add(plen)
+            .ok_or_else(|| invalid_data("slb cursor overflow"))?;
+        if end > slab_mut.len() {
+            return Err(invalid_data("slb block slab underflow"));
+        }
+        let mut last_p_idx = 0u16;
+        let mut last_q = 0u16;
+        for j in 0..plen {
+            let dp = get_u16_fast(dp_stream, &mut p_pos)?;
+            let dq = get_u16_fast(dq_stream, &mut q_pos)?;
+            let (p_idx, q) = if j == 0 {
+                (dp, dq)
+            } else {
+                let pi = last_p_idx
+                    .checked_add(dp)
+                    .ok_or_else(|| invalid_data("slb p_idx overflow"))?;
+                let qv = last_q
+                    .checked_sub(dq)
+                    .ok_or_else(|| invalid_data("slb quality sub underflow"))?;
+                (pi, qv)
+            };
+            let &p = idx_to_prog
+                .get(usize::from(p_idx))
+                .ok_or_else(|| invalid_data("slb p_idx out of bounds"))?;
+            slab_mut[start + j] = ParetoValue::new(p, q);
+            last_p_idx = p_idx;
+            last_q = q;
+        }
+        cursor = end;
+        parsed.push((
+            ReducedState {
+                steps_budget: sb,
+                durability,
+                effects,
+            },
+            start,
+            plen,
+        ));
+    }
+
+    let slab: &'alloc [ParetoValue] = &*slab_mut;
+    let mut out = Vec::with_capacity(parsed.len());
+    for (st, start, len) in parsed {
+        let slice: &'alloc ParetoFront = slab[start..start + len]
+            .try_into()
+            .map_err(|_| invalid_data("empty pareto front in slb cache"))?;
+        out.push((st, slice));
+    }
+    Ok(out)
 }
 
 impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {

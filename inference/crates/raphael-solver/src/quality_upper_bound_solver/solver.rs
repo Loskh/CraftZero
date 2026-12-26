@@ -108,133 +108,134 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
     pub fn save_cache<W: std::io::Write>(&self, w: &mut W) -> std::io::Result<()> {
         use crate::cache_io::*;
+        use rayon::prelude::*;
+
         write_u64(w, self.stats.states_on_main as u64)?;
         write_u64(w, self.stats.states_on_shards as u64)?;
         write_u64(w, self.stats.values as u64)?;
 
-        // Flat bulk layout: count total ParetoValues, write contiguous block once,
-        // then write template metadata & slot lengths (0 = None, len > 0 = next slice).
-        let mut total_pvs = 0u64;
-        for rec in self.templates.values() {
-            for pf in rec.slots.iter().flatten() {
-                total_pvs += pf.len() as u64;
-            }
-        }
-        write_u64(w, total_pvs)?;
-        let tlen = u32::try_from(self.templates.len()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, "qub templates overflow")
-        })?;
+        let tlen = u32::try_from(self.templates.len())
+            .map_err(|_| invalid_data("qub templates overflow"))?;
         write_u32(w, tlen)?;
+        if self.templates.is_empty() {
+            return Ok(());
+        }
 
-        let mut scratch = Vec::new();
+        // 1. Build global sorted progress dictionary + O(1) lookup table.
+        let mut max_p = 0u16;
         for rec in self.templates.values() {
             for pf in rec.slots.iter().flatten() {
-                write_pareto_bulk(w, pf, &mut scratch)?;
-            }
-        }
-        for (td, rec) in &self.templates {
-            write_u64(w, td.effects.into_bits())?;
-            write_u8(w, td.compressed_unreliable_quality)?;
-            write_opt_u16(w, rec.required_cp_for_max)?;
-            let slen = u32::try_from(rec.slots.len()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "qub slots overflow")
-            })?;
-            write_u32(w, slen)?;
-            for slot in &rec.slots {
-                match slot {
-                    None => write_u32(w, 0)?,
-                    Some(pf) => {
-                        let plen = u32::try_from(pf.len()).map_err(|_| {
-                            std::io::Error::new(std::io::ErrorKind::InvalidData, "pf len overflow")
-                        })?;
-                        write_u32(w, plen)?;
-                    }
+                if let Some(last) = pf.as_slice().last() {
+                    max_p = max_p.max(last.progress);
                 }
             }
+        }
+        let mut seen_p = vec![false; usize::from(max_p) + 1];
+        for rec in self.templates.values() {
+            for pf in rec.slots.iter().flatten() {
+                for &pv in pf.as_slice() {
+                    seen_p[usize::from(pv.progress)] = true;
+                }
+            }
+        }
+        let mut idx_to_prog = Vec::new();
+        let mut prog_to_idx = vec![0u16; usize::from(max_p) + 1];
+        for (p, &seen) in seen_p.iter().enumerate() {
+            if seen {
+                prog_to_idx[p] = idx_to_prog.len() as u16;
+                idx_to_prog.push(p as u16);
+            }
+        }
+        write_u16_dict(w, &idx_to_prog)?;
+
+        // 2. Sort templates grouping identical buff states (specialist bits lowest) for better compression.
+        let mut entries: Vec<(&TemplateData, &TemplateRecord<'alloc>)> =
+            self.templates.iter().collect();
+        entries.sort_unstable_by_key(|(td, _)| {
+            let e = td.effects;
+            let base = e
+                .with_heart_and_soul_active(false)
+                .with_heart_and_soul_available(false)
+                .with_quick_innovation_available(false)
+                .into_bits();
+            let spec = (u8::from(e.heart_and_soul_active()) << 2)
+                | (u8::from(e.heart_and_soul_available()) << 1)
+                | u8::from(e.quick_innovation_available());
+            (td.compressed_unreliable_quality, base, spec)
+        });
+
+        const BLOCK_TEMPLATES: usize = 128;
+        let blocks: Vec<std::io::Result<(u32, Vec<u8>)>> = entries
+            .par_chunks(BLOCK_TEMPLATES)
+            .map(|chunk| encode_qub_block(chunk, &prog_to_idx))
+            .collect();
+
+        let num_blocks =
+            u32::try_from(blocks.len()).map_err(|_| invalid_data("qub blocks overflow"))?;
+        write_u32(w, num_blocks)?;
+        for blk in blocks {
+            let (ulen, comp) = blk?;
+            let clen =
+                u32::try_from(comp.len()).map_err(|_| invalid_data("qub block len overflow"))?;
+            write_u32(w, ulen)?;
+            write_u32(w, clen)?;
+            w.write_all(&comp)?;
         }
         Ok(())
     }
 
     pub fn load_cache<R: std::io::Read>(&mut self, r: &mut R) -> std::io::Result<()> {
         use crate::cache_io::*;
+        use rayon::prelude::*;
+
         let states_on_main = read_u64(r)? as usize;
         let states_on_shards = read_u64(r)? as usize;
         let values = read_u64(r)? as usize;
-        let total_pvs = read_u64(r)? as usize;
-        if total_pvs > 500_000_000 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "implausible qub total_pvs",
-            ));
-        }
         let tlen = read_u32(r)? as usize;
         if tlen > 10_000_000 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "implausible qub templates len",
-            ));
+            return Err(invalid_data("implausible qub templates len"));
         }
 
-        // Allocate ONE contiguous slab inside BumpPool (ZERO per-slot heap allocs).
-        let all_pvs: &'alloc [ParetoValue] = if total_pvs > 0 {
-            let alloc = self.context.allocator.get();
-            let slab = alloc
-                .alloc_slice_fill(total_pvs, ParetoValue::default())
-                .into_mut();
-            read_pareto_bulk(r, slab)?;
-            &*slab
-        } else {
-            &[]
-        };
-
-        let mut cursor = 0usize;
         self.templates.clear();
+        if tlen == 0 {
+            self.stats = QualityUbSolverStats {
+                states_on_main,
+                states_on_shards,
+                values,
+            };
+            return Ok(());
+        }
+
+        let idx_to_prog = read_u16_dict(r)?;
+        let max_p = idx_to_prog.iter().copied().max().unwrap_or(0);
+        let mut prog_to_idx = vec![0u16; usize::from(max_p) + 1];
+        for (idx, &p) in idx_to_prog.iter().enumerate() {
+            prog_to_idx[usize::from(p)] = idx as u16;
+        }
+
+        let num_blocks = read_u32(r)? as usize;
+        if num_blocks > 1_000_000 {
+            return Err(invalid_data("implausible qub num_blocks"));
+        }
+        let mut comp_blocks = Vec::with_capacity(num_blocks);
+        for _ in 0..num_blocks {
+            comp_blocks.push(read_zstd_block_raw(r)?);
+        }
+
+        let allocator = self.context.allocator;
+        let decoded_blocks: Vec<std::io::Result<Vec<(TemplateData, TemplateRecord<'alloc>)>>> =
+            comp_blocks
+                .par_iter()
+                .map(|(ulen, comp)| {
+                    decode_qub_block(*ulen, comp, &idx_to_prog, &prog_to_idx, allocator)
+                })
+                .collect();
+
         self.templates.reserve(tlen);
-        for _ in 0..tlen {
-            let eff = Effects::from_bits(read_u64(r)?);
-            let cuq = read_u8(r)?;
-            let required_cp_for_max = read_opt_u16(r)?;
-            let slen = read_u32(r)? as usize;
-            if slen > 10_000 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "implausible qub slots len",
-                ));
+        for blk in decoded_blocks {
+            for (td, rec) in blk? {
+                self.templates.insert(td, rec);
             }
-            let mut slots = Vec::with_capacity(slen);
-            for _ in 0..slen {
-                let plen = read_u32(r)? as usize;
-                if plen == 0 {
-                    slots.push(None);
-                } else {
-                    let end = cursor.checked_add(plen).ok_or_else(|| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidData, "qub cursor overflow")
-                    })?;
-                    if end > all_pvs.len() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "qub slab underflow",
-                        ));
-                    }
-                    let slice: &'alloc ParetoFront = all_pvs[cursor..end]
-                        .try_into()
-                        .map_err(|_| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "empty pareto front in qub cache",
-                            )
-                        })?;
-                    cursor = end;
-                    slots.push(Some(slice));
-                }
-            }
-            self.templates.insert(
-                TemplateData::new(eff, cuq),
-                TemplateRecord {
-                    slots,
-                    required_cp_for_max,
-                },
-            );
         }
         self.stats = QualityUbSolverStats {
             states_on_main,
@@ -586,6 +587,414 @@ impl<'alloc> QualityUbSolver<'alloc> {
     pub fn runtime_stats(&self) -> QualityUbSolverStats {
         self.stats
     }
+}
+
+fn encode_qub_block<'alloc>(
+    chunk: &[(&TemplateData, &TemplateRecord<'alloc>)],
+    prog_to_idx: &[u16],
+) -> std::io::Result<(u32, Vec<u8>)> {
+    use crate::cache_io::*;
+
+    let mut block_pvs = 0usize;
+    let mut meta = Vec::with_capacity(chunk.len() * 64);
+    let mut ops = Vec::with_capacity(chunk.len() * 512);
+    let mut dq_up = Vec::with_capacity(chunk.len() * 512);
+    let mut new_dp = Vec::with_capacity(chunk.len() * 512);
+    let mut new_dq = Vec::with_capacity(chunk.len() * 512);
+
+    let mut op_byte = 0u8;
+    let mut op_shift = 0u8;
+    let mut push_op = |ops: &mut Vec<u8>, code: u8| {
+        op_byte |= code << op_shift;
+        op_shift += 2;
+        if op_shift == 8 {
+            ops.push(op_byte);
+            op_byte = 0;
+            op_shift = 0;
+        }
+    };
+
+    let n_templates =
+        u32::try_from(chunk.len()).map_err(|_| invalid_data("qub chunk len overflow"))?;
+    put_varint(&mut meta, n_templates);
+
+    for (td, rec) in chunk {
+        meta.extend_from_slice(&td.effects.into_bits().to_le_bytes());
+        meta.push(td.compressed_unreliable_quality);
+        match rec.required_cp_for_max {
+            None => meta.push(0),
+            Some(v) => {
+                meta.push(1);
+                meta.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        // Trim trailing None slots (lookup_slot treats out-of-bounds identically to None).
+        let mut end = rec.slots.len();
+        while end > 0 && rec.slots[end - 1].is_none() {
+            end -= 1;
+        }
+        let slen = u32::try_from(end).map_err(|_| invalid_data("qub slots len overflow"))?;
+        put_varint(&mut meta, slen);
+
+        let mut prev: &[ParetoValue] = &[];
+        for slot in &rec.slots[..end] {
+            let Some(pf) = slot else {
+                put_varint(&mut meta, 0);
+                prev = &[];
+                continue;
+            };
+            let cur = pf.as_slice();
+            if cur == prev {
+                put_varint(&mut meta, 1);
+                continue;
+            }
+            block_pvs += cur.len();
+            let tag = u32::try_from(cur.len())
+                .and_then(|n| n.checked_add(1).ok_or_else(|| unreachable!()))
+                .map_err(|_| invalid_data("qub pf len overflow"))?;
+            put_varint(&mut meta, tag);
+
+            let (mut i, mut j) = (0usize, 0usize);
+            let mut last_p_idx = 0u16;
+            let mut last_q = 0u16;
+            while j < cur.len() {
+                if i < prev.len() {
+                    if prev[i].progress == cur[j].progress {
+                        if prev[i].quality == cur[j].quality {
+                            push_op(&mut ops, 0); // KEEP
+                            last_p_idx = prog_to_idx[usize::from(cur[j].progress)];
+                            last_q = cur[j].quality;
+                            i += 1;
+                            j += 1;
+                        } else if cur[j].quality > prev[i].quality {
+                            push_op(&mut ops, 2); // UPDATE_Q
+                            put_u16_fast(&mut dq_up, cur[j].quality - prev[i].quality);
+                            last_p_idx = prog_to_idx[usize::from(cur[j].progress)];
+                            last_q = cur[j].quality;
+                            i += 1;
+                            j += 1;
+                        } else {
+                            // Defensive fallback if quality ever decreases at same progress: DROP then INSERT_NEW.
+                            push_op(&mut ops, 1); // DROP
+                            i += 1;
+                        }
+                    } else if prev[i].progress < cur[j].progress {
+                        push_op(&mut ops, 1); // DROP
+                        i += 1;
+                    } else {
+                        push_op(&mut ops, 3); // INSERT_NEW
+                        let p_idx = prog_to_idx[usize::from(cur[j].progress)];
+                        if j == 0 {
+                            put_u16_fast(&mut new_dp, p_idx);
+                            put_u16_fast(&mut new_dq, cur[j].quality);
+                        } else {
+                            put_u16_fast(&mut new_dp, p_idx - last_p_idx);
+                            put_u16_fast(&mut new_dq, last_q - cur[j].quality);
+                        }
+                        last_p_idx = p_idx;
+                        last_q = cur[j].quality;
+                        j += 1;
+                    }
+                } else {
+                    // Past end of prev: remaining cur points are implicitly INSERT_NEW.
+                    let p_idx = prog_to_idx[usize::from(cur[j].progress)];
+                    if j == 0 {
+                        put_u16_fast(&mut new_dp, p_idx);
+                        put_u16_fast(&mut new_dq, cur[j].quality);
+                    } else {
+                        put_u16_fast(&mut new_dp, p_idx - last_p_idx);
+                        put_u16_fast(&mut new_dq, last_q - cur[j].quality);
+                    }
+                    last_p_idx = p_idx;
+                    last_q = cur[j].quality;
+                    j += 1;
+                }
+            }
+            prev = cur;
+        }
+    }
+    if op_shift > 0 {
+        ops.push(op_byte);
+    }
+
+    let raw_len = 24 + meta.len() + ops.len() + dq_up.len() + new_dp.len() + new_dq.len();
+    let mut raw = Vec::with_capacity(raw_len);
+    let bp = u32::try_from(block_pvs).map_err(|_| invalid_data("qub block_pvs overflow"))?;
+    raw.extend_from_slice(&bp.to_le_bytes());
+    raw.extend_from_slice(
+        &u32::try_from(meta.len())
+            .map_err(|_| invalid_data("qub meta overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(ops.len())
+            .map_err(|_| invalid_data("qub ops overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(dq_up.len())
+            .map_err(|_| invalid_data("qub dq_up overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(new_dp.len())
+            .map_err(|_| invalid_data("qub new_dp overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(
+        &u32::try_from(new_dq.len())
+            .map_err(|_| invalid_data("qub new_dq overflow"))?
+            .to_le_bytes(),
+    );
+    raw.extend_from_slice(&meta);
+    raw.extend_from_slice(&ops);
+    raw.extend_from_slice(&dq_up);
+    raw.extend_from_slice(&new_dp);
+    raw.extend_from_slice(&new_dq);
+
+    let ulen = u32::try_from(raw.len()).map_err(|_| invalid_data("qub raw block overflow"))?;
+    let comp = zstd::bulk::compress(&raw, CACHE_ZSTD_LEVEL)?;
+    Ok((ulen, comp))
+}
+
+fn decode_qub_block<'alloc>(
+    ulen: usize,
+    comp: &[u8],
+    idx_to_prog: &[u16],
+    prog_to_idx: &[u16],
+    allocator: &'alloc BumpPool,
+) -> std::io::Result<Vec<(TemplateData, TemplateRecord<'alloc>)>> {
+    use crate::cache_io::*;
+
+    let raw = zstd::bulk::decompress(comp, ulen)?;
+    if raw.len() != ulen || raw.len() < 24 {
+        return Err(invalid_data("qub block decompressed size mismatch"));
+    }
+
+    let mut hdr = 0usize;
+    let block_pvs = get_u32_slice(&raw, &mut hdr)? as usize;
+    let meta_len = get_u32_slice(&raw, &mut hdr)? as usize;
+    let ops_len = get_u32_slice(&raw, &mut hdr)? as usize;
+    let dq_up_len = get_u32_slice(&raw, &mut hdr)? as usize;
+    let new_dp_len = get_u32_slice(&raw, &mut hdr)? as usize;
+    let new_dq_len = get_u32_slice(&raw, &mut hdr)? as usize;
+
+    let expected_end = 24usize
+        .checked_add(meta_len)
+        .and_then(|x| x.checked_add(ops_len))
+        .and_then(|x| x.checked_add(dq_up_len))
+        .and_then(|x| x.checked_add(new_dp_len))
+        .and_then(|x| x.checked_add(new_dq_len))
+        .ok_or_else(|| invalid_data("qub block section overflow"))?;
+    if expected_end != raw.len() {
+        return Err(invalid_data("qub block section length mismatch"));
+    }
+    if block_pvs > 50_000_000 {
+        return Err(invalid_data("implausible qub block_pvs"));
+    }
+
+    let mut off = 24usize;
+    let meta = &raw[off..off + meta_len];
+    off += meta_len;
+    let ops = &raw[off..off + ops_len];
+    off += ops_len;
+    let dq_up = &raw[off..off + dq_up_len];
+    off += dq_up_len;
+    let new_dp = &raw[off..off + new_dp_len];
+    off += new_dp_len;
+    let new_dq = &raw[off..off + new_dq_len];
+
+    let mut m_pos = 0usize;
+    let mut o_bit = 0usize;
+    let mut u_pos = 0usize;
+    let mut p_pos = 0usize;
+    let mut q_pos = 0usize;
+
+    let alloc = allocator.get();
+    let slab_mut: &'alloc mut [ParetoValue] = if block_pvs > 0 {
+        alloc
+            .alloc_slice_fill(block_pvs, ParetoValue::default())
+            .into_mut()
+    } else {
+        &mut []
+    };
+    let mut cursor = 0usize;
+
+    type ParsedTemplate = (TemplateData, Option<u16>, Vec<Option<(usize, usize)>>);
+
+    let n_templates = get_varint(meta, &mut m_pos)? as usize;
+    let mut parsed: Vec<ParsedTemplate> = Vec::with_capacity(n_templates);
+
+    for _ in 0..n_templates {
+        let eff = Effects::from_bits(get_u64_slice(meta, &mut m_pos)?);
+        let cuq = get_u8_slice(meta, &mut m_pos)?;
+        let required_cp_for_max = match get_u8_slice(meta, &mut m_pos)? {
+            0 => None,
+            1 => Some(get_u16_slice(meta, &mut m_pos)?),
+            _ => return Err(invalid_data("invalid required_cp_for_max tag")),
+        };
+        let slen = get_varint(meta, &mut m_pos)? as usize;
+        if slen > 10_000 {
+            return Err(invalid_data("implausible qub slots len"));
+        }
+
+        let mut slot_ranges: Vec<Option<(usize, usize)>> = Vec::with_capacity(slen);
+        let mut prev_start = 0usize;
+        let mut prev_len = 0usize;
+
+        for _ in 0..slen {
+            let tag = get_varint(meta, &mut m_pos)? as usize;
+            if tag == 0 {
+                prev_len = 0;
+                slot_ranges.push(None);
+                continue;
+            }
+            if tag == 1 {
+                if prev_len == 0 {
+                    return Err(invalid_data("qub same-as-prev tag with empty prev"));
+                }
+                slot_ranges.push(Some((prev_start, prev_len)));
+                continue;
+            }
+            let cur_len = tag - 1;
+            let start = cursor;
+            let end = start
+                .checked_add(cur_len)
+                .ok_or_else(|| invalid_data("qub cursor overflow"))?;
+            if end > slab_mut.len() {
+                return Err(invalid_data("qub block slab underflow"));
+            }
+
+            let (before, after) = slab_mut.split_at_mut(start);
+            let prev_slice = &before[prev_start..prev_start + prev_len];
+            let cur_slice = &mut after[..cur_len];
+
+            let (mut i, mut j) = (0usize, 0usize);
+            let mut last_p = 0u16;
+            let mut last_q = 0u16;
+            while j < cur_len && i < prev_len {
+                let byte_idx = o_bit >> 2;
+                let Some(&ob) = ops.get(byte_idx) else {
+                    return Err(invalid_data("qub ops stream underflow"));
+                };
+                let code = (ob >> ((o_bit & 3) * 2)) & 3;
+                o_bit += 1;
+                match code {
+                    0 => {
+                        let pv = prev_slice[i];
+                        cur_slice[j] = pv;
+                        last_p = pv.progress;
+                        last_q = pv.quality;
+                        i += 1;
+                        j += 1;
+                    }
+                    1 => {
+                        i += 1;
+                    }
+                    2 => {
+                        let pv = prev_slice[i];
+                        let d = get_u16_fast(dq_up, &mut u_pos)?;
+                        let q = pv
+                            .quality
+                            .checked_add(d)
+                            .ok_or_else(|| invalid_data("qub quality add overflow"))?;
+                        cur_slice[j] = ParetoValue::new(pv.progress, q);
+                        last_p = pv.progress;
+                        last_q = q;
+                        i += 1;
+                        j += 1;
+                    }
+                    _ => {
+                        let dp = get_u16_fast(new_dp, &mut p_pos)?;
+                        let dq = get_u16_fast(new_dq, &mut q_pos)?;
+                        let (p_idx, q) = if j == 0 {
+                            (dp, dq)
+                        } else {
+                            let base_idx = *prog_to_idx
+                                .get(usize::from(last_p))
+                                .ok_or_else(|| invalid_data("qub last_p out of range"))?;
+                            let pi = base_idx
+                                .checked_add(dp)
+                                .ok_or_else(|| invalid_data("qub p_idx overflow"))?;
+                            let qv = last_q
+                                .checked_sub(dq)
+                                .ok_or_else(|| invalid_data("qub quality sub underflow"))?;
+                            (pi, qv)
+                        };
+                        let &p = idx_to_prog
+                            .get(usize::from(p_idx))
+                            .ok_or_else(|| invalid_data("qub p_idx out of bounds"))?;
+                        cur_slice[j] = ParetoValue::new(p, q);
+                        last_p = p;
+                        last_q = q;
+                        j += 1;
+                    }
+                }
+            }
+            if j < cur_len {
+                let mut last_p_idx = if j == 0 {
+                    0u16
+                } else {
+                    *prog_to_idx
+                        .get(usize::from(last_p))
+                        .ok_or_else(|| invalid_data("qub last_p out of range"))?
+                };
+                while j < cur_len {
+                    let dp = get_u16_fast(new_dp, &mut p_pos)?;
+                    let dq = get_u16_fast(new_dq, &mut q_pos)?;
+                    let (p_idx, q) = if j == 0 {
+                        (dp, dq)
+                    } else {
+                        let pi = last_p_idx
+                            .checked_add(dp)
+                            .ok_or_else(|| invalid_data("qub p_idx overflow"))?;
+                        let qv = last_q
+                            .checked_sub(dq)
+                            .ok_or_else(|| invalid_data("qub quality sub underflow"))?;
+                        (pi, qv)
+                    };
+                    let &p = idx_to_prog
+                        .get(usize::from(p_idx))
+                        .ok_or_else(|| invalid_data("qub p_idx out of bounds"))?;
+                    cur_slice[j] = ParetoValue::new(p, q);
+                    last_p_idx = p_idx;
+                    last_q = q;
+                    j += 1;
+                }
+            }
+            prev_start = start;
+            prev_len = cur_len;
+            cursor = end;
+            slot_ranges.push(Some((start, cur_len)));
+        }
+
+        parsed.push((TemplateData::new(eff, cuq), required_cp_for_max, slot_ranges));
+    }
+
+    let slab: &'alloc [ParetoValue] = &*slab_mut;
+    let mut out = Vec::with_capacity(parsed.len());
+    for (td, required_cp_for_max, slot_ranges) in parsed {
+        let mut slots = Vec::with_capacity(slot_ranges.len());
+        for range in slot_ranges {
+            match range {
+                None => slots.push(None),
+                Some((start, len)) => {
+                    let slice: &'alloc ParetoFront = slab[start..start + len]
+                        .try_into()
+                        .map_err(|_| invalid_data("empty pareto front in qub cache"))?;
+                    slots.push(Some(slice));
+                }
+            }
+        }
+        out.push((
+            td,
+            TemplateRecord {
+                slots,
+                required_cp_for_max,
+            },
+        ));
+    }
+    Ok(out)
 }
 
 impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {

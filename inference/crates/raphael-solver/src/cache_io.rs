@@ -1,11 +1,17 @@
-use std::io::{Read, Write};
+use std::io::{Error, ErrorKind, Read, Write};
 
 use raphael_sim::{ActionMask, Effects, Settings, SimulationState};
 
 use crate::SolverSettings;
-use crate::utils::ParetoValue;
 
-pub const CACHE_MAGIC: &[u8; 8] = b"CZSC0002";
+pub const CACHE_MAGIC: &[u8; 8] = b"CZSC0003";
+pub const CACHE_ZSTD_LEVEL: i32 = 1;
+pub const MAX_CACHE_BLOCK_BYTES: usize = 256 * 1024 * 1024;
+
+#[inline]
+pub fn invalid_data(msg: &str) -> Error {
+    Error::new(ErrorKind::InvalidData, msg)
+}
 
 #[inline]
 pub fn write_u8<W: Write>(w: &mut W, v: u8) -> std::io::Result<()> {
@@ -56,29 +62,6 @@ pub fn read_u64<R: Read>(r: &mut R) -> std::io::Result<u64> {
 }
 
 #[inline]
-pub fn write_opt_u16<W: Write>(w: &mut W, v: Option<u16>) -> std::io::Result<()> {
-    match v {
-        Some(x) => {
-            write_u8(w, 1)?;
-            write_u16(w, x)
-        }
-        None => write_u8(w, 0),
-    }
-}
-
-#[inline]
-pub fn read_opt_u16<R: Read>(r: &mut R) -> std::io::Result<Option<u16>> {
-    match read_u8(r)? {
-        0 => Ok(None),
-        1 => Ok(Some(read_u16(r)?)),
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("invalid Option<u16> tag: {other}"),
-        )),
-    }
-}
-
-#[inline]
 pub fn write_opt_u8<W: Write>(w: &mut W, v: Option<u8>) -> std::io::Result<()> {
     match v {
         Some(x) => {
@@ -94,11 +77,180 @@ pub fn read_opt_u8<R: Read>(r: &mut R) -> std::io::Result<Option<u8>> {
     match read_u8(r)? {
         0 => Ok(None),
         1 => Ok(Some(read_u8(r)?)),
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+        other => Err(Error::new(
+            ErrorKind::InvalidData,
             format!("invalid Option<u8> tag: {other}"),
         )),
     }
+}
+
+/// Fast prefix-coded `u16`:
+/// - `0..240` -> 1 byte
+/// - `240..4080` -> 2 bytes
+/// - `4080..=65535` -> 3 bytes (`0xff`, le u16)
+#[inline]
+pub fn put_u16_fast(buf: &mut Vec<u8>, v: u16) {
+    if v < 240 {
+        buf.push(v as u8);
+    } else if v < 4080 {
+        let d = v - 240;
+        buf.push(240 + (d >> 8) as u8);
+        buf.push(d as u8);
+    } else {
+        buf.push(255);
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+#[inline]
+pub fn get_u16_fast(buf: &[u8], pos: &mut usize) -> std::io::Result<u16> {
+    let Some(&b) = buf.get(*pos) else {
+        return Err(invalid_data("unexpected eof in u16_fast"));
+    };
+    *pos += 1;
+    if b < 240 {
+        Ok(u16::from(b))
+    } else if b < 255 {
+        let Some(&lo) = buf.get(*pos) else {
+            return Err(invalid_data("unexpected eof in u16_fast 2b"));
+        };
+        *pos += 1;
+        Ok(240 + (u16::from(b - 240) << 8) + u16::from(lo))
+    } else {
+        let Some(bytes) = buf.get(*pos..*pos + 2) else {
+            return Err(invalid_data("unexpected eof in u16_fast 3b"));
+        };
+        *pos += 2;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+}
+
+#[inline]
+pub fn put_varint(buf: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        buf.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    buf.push(v as u8);
+}
+
+#[inline]
+pub fn get_varint(buf: &[u8], pos: &mut usize) -> std::io::Result<u32> {
+    let Some(&b0) = buf.get(*pos) else {
+        return Err(invalid_data("unexpected eof in varint"));
+    };
+    *pos += 1;
+    if b0 < 0x80 {
+        return Ok(u32::from(b0));
+    }
+    let mut v = u32::from(b0 & 0x7f);
+    let mut shift = 7u32;
+    loop {
+        if shift >= 35 {
+            return Err(invalid_data("varint overflow"));
+        }
+        let Some(&b) = buf.get(*pos) else {
+            return Err(invalid_data("unexpected eof in varint cont"));
+        };
+        *pos += 1;
+        v |= u32::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return Ok(v);
+        }
+        shift += 7;
+    }
+}
+
+#[inline]
+pub fn get_u8_slice(buf: &[u8], pos: &mut usize) -> std::io::Result<u8> {
+    let Some(&b) = buf.get(*pos) else {
+        return Err(invalid_data("unexpected eof reading u8"));
+    };
+    *pos += 1;
+    Ok(b)
+}
+
+#[inline]
+pub fn get_u16_slice(buf: &[u8], pos: &mut usize) -> std::io::Result<u16> {
+    let Some(s) = buf.get(*pos..*pos + 2) else {
+        return Err(invalid_data("unexpected eof reading u16"));
+    };
+    *pos += 2;
+    Ok(u16::from_le_bytes([s[0], s[1]]))
+}
+
+#[inline]
+pub fn get_u32_slice(buf: &[u8], pos: &mut usize) -> std::io::Result<u32> {
+    let Some(s) = buf.get(*pos..*pos + 4) else {
+        return Err(invalid_data("unexpected eof reading u32"));
+    };
+    *pos += 4;
+    Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+#[inline]
+pub fn get_u64_slice(buf: &[u8], pos: &mut usize) -> std::io::Result<u64> {
+    let Some(s) = buf.get(*pos..*pos + 8) else {
+        return Err(invalid_data("unexpected eof reading u64"));
+    };
+    *pos += 8;
+    Ok(u64::from_le_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
+}
+
+pub fn write_u16_dict<W: Write>(w: &mut W, dict: &[u16]) -> std::io::Result<()> {
+    let len = u32::try_from(dict.len()).map_err(|_| invalid_data("u16 dict len overflow"))?;
+    write_u32(w, len)?;
+    let mut raw = Vec::with_capacity(dict.len() * 2);
+    for &v in dict {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    w.write_all(&raw)
+}
+
+pub fn read_u16_dict<R: Read>(r: &mut R) -> std::io::Result<Vec<u16>> {
+    let len = read_u32(r)? as usize;
+    if len > 65_536 {
+        return Err(invalid_data("implausible u16 dict len"));
+    }
+    let mut raw = vec![0u8; len * 2];
+    r.read_exact(&mut raw)?;
+    let mut dict = Vec::with_capacity(len);
+    for &chunk in raw.as_chunks::<2>().0 {
+        dict.push(u16::from_le_bytes(chunk));
+    }
+    Ok(dict)
+}
+
+pub fn write_zstd_block<W: Write>(w: &mut W, raw: &[u8]) -> std::io::Result<()> {
+    let ulen = u32::try_from(raw.len()).map_err(|_| invalid_data("zstd block len overflow"))?;
+    let comp = zstd::bulk::compress(raw, CACHE_ZSTD_LEVEL)?;
+    let clen =
+        u32::try_from(comp.len()).map_err(|_| invalid_data("zstd compressed len overflow"))?;
+    write_u32(w, ulen)?;
+    write_u32(w, clen)?;
+    w.write_all(&comp)
+}
+
+pub fn read_zstd_block_raw<R: Read>(r: &mut R) -> std::io::Result<(usize, Vec<u8>)> {
+    let ulen = read_u32(r)? as usize;
+    let clen = read_u32(r)? as usize;
+    if ulen > MAX_CACHE_BLOCK_BYTES || clen > MAX_CACHE_BLOCK_BYTES {
+        return Err(invalid_data("implausible zstd cache block size"));
+    }
+    let mut comp = vec![0u8; clen];
+    r.read_exact(&mut comp)?;
+    Ok((ulen, comp))
+}
+
+pub fn read_zstd_block<R: Read>(r: &mut R) -> std::io::Result<Vec<u8>> {
+    let (ulen, comp) = read_zstd_block_raw(r)?;
+    let dec = zstd::bulk::decompress(&comp, ulen)?;
+    if dec.len() != ulen {
+        return Err(invalid_data("zstd decompressed length mismatch"));
+    }
+    Ok(dec)
 }
 
 pub fn write_header<W: Write>(
@@ -167,43 +319,6 @@ pub fn read_and_verify_header<R: Read>(
     Ok(())
 }
 
-/// Write a slice of `ParetoValue` directly as packed little-endian bytes using a reusable scratch buffer.
-pub fn write_pareto_bulk<W: Write>(
-    w: &mut W,
-    slice: &[ParetoValue],
-    scratch: &mut Vec<u8>,
-) -> std::io::Result<()> {
-    scratch.clear();
-    scratch.reserve(slice.len() * 4);
-    for &pv in slice {
-        scratch.extend_from_slice(&pv.progress.to_le_bytes());
-        scratch.extend_from_slice(&pv.quality.to_le_bytes());
-    }
-    w.write_all(scratch)
-}
-
-/// Read `count` `ParetoValue`s directly into a single contiguous slice (`dst.len() == count`)
-/// using a 1 MB reusable chunk buffer (zero per-slot allocations).
-pub fn read_pareto_bulk<R: Read>(r: &mut R, dst: &mut [ParetoValue]) -> std::io::Result<()> {
-    const CHUNK_PVS: usize = 256 * 1024; // 1 MiB
-    let mut raw = vec![0u8; dst.len().min(CHUNK_PVS) * 4];
-    let mut offset = 0usize;
-    while offset < dst.len() {
-        let take = (dst.len() - offset).min(CHUNK_PVS);
-        let byte_slice = &mut raw[..take * 4];
-        r.read_exact(byte_slice)?;
-        for (out, &chunk) in dst[offset..offset + take]
-            .iter_mut()
-            .zip(byte_slice.as_chunks::<4>().0.iter())
-        {
-            out.progress = u16::from_le_bytes([chunk[0], chunk[1]]);
-            out.quality = u16::from_le_bytes([chunk[2], chunk[3]]);
-        }
-        offset += take;
-    }
-    Ok(())
-}
-
 pub fn write_opt_sim_state<W: Write>(w: &mut W, v: Option<SimulationState>) -> std::io::Result<()> {
     match v {
         None => write_u8(w, 0),
@@ -230,8 +345,8 @@ pub fn read_opt_sim_state<R: Read>(r: &mut R) -> std::io::Result<Option<Simulati
             unreliable_quality: read_u16(r)?,
             effects: Effects::from_bits(read_u64(r)?),
         })),
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+        other => Err(Error::new(
+            ErrorKind::InvalidData,
             format!("invalid Option<SimulationState> tag: {other}"),
         )),
     }

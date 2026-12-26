@@ -331,5 +331,136 @@ mod tests {
             .expect("solve from loaded cache");
         assert!(sol.optimal);
         assert!(!sol.actions.is_empty());
+
+        // Verify truncated/corrupted buffers fail cleanly without panicking.
+        assert!(
+            PersistentSolver::load_from_reader(settings, 0, true, &buf[..buf.len() / 2]).is_err()
+        );
+        assert!(PersistentSolver::load_from_reader(settings, 0, true, &buf[..16]).is_err());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_cache_breakdown() {
+        let cases: [(&str, Settings, u16); 3] = [
+            (
+                "37391 (Cosmic)",
+                Settings {
+                    max_cp: 749,
+                    max_durability: 80,
+                    max_progress: 7200,
+                    max_quality: 21690,
+                    base_progress: 309,
+                    base_quality: 286,
+                    job_level: 100,
+                    allowed_actions: ActionMask::all()
+                        .remove(Action::TrainedEye)
+                        .remove(Action::HeartAndSoul)
+                        .remove(Action::QuickInnovation),
+                    adversarial: false,
+                    backload_progress: false,
+                    stellar_steady_hand_charges: 0,
+                },
+                100,
+            ),
+            (
+                "36208 (Expert)",
+                Settings {
+                    max_cp: 728,
+                    max_durability: 60,
+                    max_progress: 9300,
+                    max_quality: 21375,
+                    base_progress: 314,
+                    base_quality: 323,
+                    job_level: 100,
+                    allowed_actions: ActionMask::all()
+                        .remove(Action::TrainedEye)
+                        .remove(Action::HeartAndSoul)
+                        .remove(Action::QuickInnovation),
+                    adversarial: false,
+                    backload_progress: false,
+                    stellar_steady_hand_charges: 0,
+                },
+                110,
+            ),
+            (
+                "37002 (Heavy Expert)",
+                Settings {
+                    max_cp: 791,
+                    max_durability: 55,
+                    max_progress: 10200,
+                    max_quality: 25110,
+                    base_progress: 322,
+                    base_quality: 337,
+                    job_level: 100,
+                    allowed_actions: ActionMask::all().remove(Action::TrainedEye),
+                    adversarial: false,
+                    backload_progress: false,
+                    stellar_steady_hand_charges: 0,
+                },
+                110,
+            ),
+        ];
+
+        for (name, sim, headroom) in cases {
+            let settings = SolverSettings {
+                simulator_settings: sim,
+                allow_non_max_quality_solutions: true,
+            };
+            let t0 = Instant::now();
+            let solver = PersistentSolver::create(settings, headroom, true).unwrap();
+            let build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let tmp_path = std::env::temp_dir().join(format!(
+                "craftzero_czsc3_bench_{}.czcache",
+                sim.max_progress
+            ));
+
+            let t_save = Instant::now();
+            let mut mem_buf = Vec::new();
+            solver.save_to_writer(&mut mem_buf).unwrap();
+            let save_mem_ms = t_save.elapsed().as_secs_f64() * 1000.0;
+
+            std::fs::write(&tmp_path, &mem_buf).unwrap();
+
+            let t_load_mem = Instant::now();
+            let loaded_mem =
+                PersistentSolver::load_from_reader(settings, headroom, true, mem_buf.as_slice())
+                    .unwrap();
+            let load_mem_ms = t_load_mem.elapsed().as_secs_f64() * 1000.0;
+
+            let t_load_disk = Instant::now();
+            let file = std::fs::File::open(&tmp_path).unwrap();
+            let loaded_disk =
+                PersistentSolver::load_from_reader(settings, headroom, true, file).unwrap();
+            let load_disk_ms = t_load_disk.elapsed().as_secs_f64() * 1000.0;
+
+            let _ = std::fs::remove_file(&tmp_path);
+
+            // Verify exact parity on initial state & midstates
+            let init = SimulationState::new(&sim);
+            assert_eq!(
+                solver.can_finish_readonly(&init),
+                loaded_mem.can_finish_readonly(&init)
+            );
+            assert_eq!(
+                solver.quality_upper_bound_readonly(init),
+                loaded_mem.quality_upper_bound_readonly(init)
+            );
+            assert_eq!(
+                solver.quality_upper_bound_readonly(init),
+                loaded_disk.quality_upper_bound_readonly(init)
+            );
+            assert_eq!(
+                solver.step_lower_bound_readonly(init).unwrap(),
+                loaded_disk.step_lower_bound_readonly(init).unwrap()
+            );
+
+            eprintln!(
+                "=== {name} ===\n  size={:.1}MB  cold_build={build_ms:.1}ms  save_mem={save_mem_ms:.1}ms  load_mem={load_mem_ms:.1}ms  load_disk={load_disk_ms:.1}ms  speedup={:.1}x",
+                mem_buf.len() as f64 / 1048576.0,
+                build_ms / load_disk_ms.max(0.1),
+            );
+        }
     }
 }

@@ -12,7 +12,7 @@
 | `--catalog` | embedded gzip | Optional override path to `raphael_catalog.json` (also checks `<exe_dir>/raphael_catalog.json`) |
 | `--sims` | `512` | Default MCTS simulation budget per turn (overridable per request in `1..=2048`) |
 | `--threads` | `0` | Worker threads for Raphael `PersistentSolver` precomputation (`0` = all logical cores) |
-| `--cache-dir` | `<exe_dir>/cache/solver` | Persistent `CZSC0002` disk cache directory |
+| `--cache-dir` | `<exe_dir>/cache/solver` | Persistent `CZSC0003` disk cache directory |
 | `--cache-max-mb` | `2048` | Max disk cache size in MB (LRU eviction) |
 | `--no-cache` | `false` | Disable persistent solver disk cache |
 | `--log-dir` | `logs/serve` | Directory for daily JSONL advice logs |

@@ -6,7 +6,7 @@ This repository is organized into three modules:
 
 | Module | Language | Purpose |
 | --- | --- | --- |
-| [`inference/`](inference/) | **Rust** | Zero-dependency standalone inference server (`craftzero-serve`), search engine, persistent disk cache (`CZSC0002`), parity/benchmark CLI (`craftzero-bench`), and Python FFI (`craftzero-ffi`) |
+| [`inference/`](inference/) | **Rust** | Zero-dependency standalone inference server (`craftzero-serve`), search engine, persistent disk cache (`CZSC0003`), parity/benchmark CLI (`craftzero-bench`), and Python FFI (`craftzero-ffi`) |
 | [`datagen/`](datagen/) | **Python** | Self-play / episode generation and replay dataset pipeline |
 | [`training/`](training/) | **Python** | Network training, model souping, evaluation, and `.pt` → `.safetensors` export |
 
@@ -92,15 +92,15 @@ Measured with `craftzero-serve` / `craftzero-bench` (`avx512 + PGO`, single-thre
 | `avx2` (`x86-64-v3`) + PGO | **0.139 ms** | **0.217 ms** | **0.615 ms** | **0.866 ms** | **11.87 ms** | ~3.63 MB |
 | `avx512` (`x86-64-v4`) + PGO | 0.155 ms | 0.258 ms | 0.650 ms | 1.027 ms | 12.02 ms | ~3.63 MB |
 
-### Persistent Solver Disk Cache (`CZSC0002`, Async Write)
+### Persistent Solver Disk Cache (`CZSC0003`, Async Write)
 
-Uncompressed flat bulk-arena binary cache eliminates gzip overhead and per-slot heap allocations on warm load:
+Parallel block-level slot-diff + progress-dictionary + Zstd (level 1) binary cache cuts cache size by **~4×** vs. raw flat dumps while preserving parallel zero-per-slot-alloc warm loads directly into `BumpPool`:
 
 | Recipe ID | Type | Cache Size | Cold Build | Warm Load | Speedup |
 | --- | --- | --- | --- | --- | --- |
-| `37391` | Cosmic | 150.8 MB | 864.3 ms | 47.3 ms | **18.3×** |
-| `36208` | Expert | 216.3 MB | 1260.6 ms | 56.7 ms | **22.2×** |
-| `37002` | Heavy Expert | 1.0 GB | 6377.4 ms | 277.1 ms | **23.0×** |
+| `37391` | Cosmic | 39.5 MB | 756.1 ms | 64.6 ms | **11.7×** |
+| `36208` | Expert | 60.1 MB | 1090.0 ms | 92.3 ms | **11.8×** |
+| `37002` | Heavy Expert | 262.9 MB | 5172.6 ms | 355.3 ms | **14.6×** |
 
 ---
 

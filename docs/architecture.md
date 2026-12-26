@@ -9,7 +9,7 @@ CraftZero/
 ├── inference/          # Rust workspace (8 crates) — v1 standalone release
 │   ├── crates/
 │   │   ├── raphael-sim/        # FFXIV crafting simulator core (Raphael)
-│   │   ├── raphael-solver/     # Finish/QualityUB/StepLB solvers + CZSC0002 cache I/O
+│   │   ├── raphael-solver/     # Finish/QualityUB/StepLB solvers + CZSC0003 cache I/O
 │   │   ├── craftzero-core/     # Rules 7.x, catalog, encoder C (131-dim), oracle, disk cache
 │   │   ├── craftzero-nn/       # NeuralBackend trait + pure-Rust SIMD SafetensorsMlp (gemm)
 │   │   ├── craftzero-search/   # Gumbel SH MCTS, handoff controller, session & LRU caches
@@ -55,13 +55,14 @@ CraftZero/
 | Value Mode | `decomposed` (`step_penalty = 0.001`, `max_remaining_steps_scale = 60.0`) |
 | Rules Version | `7.x-20261226.1` |
 
-## Persistent Solver Disk Cache (`CZSC0002`)
+## Persistent Solver Disk Cache (`CZSC0003`)
 
-Large expert and cosmic recipes require solving expensive `QualityUpperBound`, `StepLowerBound`, and `Finish` tables. To avoid recomputing them across restarts, `raphael-solver` serializes them into a flat, uncompressed bulk-arena binary format:
+Large expert and cosmic recipes require solving expensive `QualityUpperBound`, `StepLowerBound`, and `Finish` tables. To avoid recomputing them across restarts while keeping disk usage ~4× smaller than raw flat dumps, `raphael-solver` serializes them into a parallel block-compressed binary format:
 
-- **Magic Header**: `b"CZSC0002"` followed by `SolverSettings`, `extra_cp_headroom`, and `disable_iq_quality_lut`.
-- **Cache Key**: `SHA-256("CZSC0002" || SolverSettings || headroom || disable_iq_lut)`.
-- **Zero-Per-Slot Allocation Load**: Entire Pareto value slabs are read in a single contiguous `BumpPool::alloc_slice_fill` allocation (no gzip decompression, no per-slot heap allocations).
+- **Magic Header**: `b"CZSC0003"` followed by `SolverSettings`, `extra_cp_headroom`, and `disable_iq_quality_lut`.
+- **Cache Key**: `SHA-256("CZSC0003" || SolverSettings || headroom || disable_iq_lut)`.
+- **Slot-Diff + Progress Dictionary + Parallel Zstd**: `QualityUbSolver` templates are grouped into 128-template blocks, encoded via adjacent-CP merge-diff (`KEEP`/`DROP`/`UPDATE_Q`/`INSERT_NEW` 2-bit ops + sorted progress dictionary + fast prefix-coded `u16` deltas), and compressed/decompressed in parallel with Rayon + Zstd (level 1). `StepLbSolver` and `FinishSolver` use delta-encoded Zstd blocks.
+- **Per-Block Arena Load**: Each block decodes in parallel directly into a single contiguous `BumpPool::alloc_slice_fill` slab (zero per-slot heap allocations; identical adjacent CP slots share slice pointers).
 - **Atomic & Async Persistence**: Writes go to a `.tmp` file and atomically rename into place. `craftzero-serve` enables `with_async_write(true)` so HTTP responses return immediately after cold solve while caching finishes in the background.
 - **Eviction**: LRU eviction by file modification time when total directory size exceeds `--cache-max-mb` (default `2048` MB).
 
