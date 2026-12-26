@@ -1,0 +1,209 @@
+use super::*;
+use craftzero_core::{FEATURE_DIM, NUM_ACTIONS};
+use craftzero_nn::{BatchOutput, ModelInfo};
+
+struct TestBackend(ModelInfo);
+
+impl NeuralBackend for TestBackend {
+    fn model_info(&self) -> &ModelInfo {
+        &self.0
+    }
+
+    fn forward_batch(&self, features: &[f32], batch_size: usize) -> BatchOutput {
+        // Expose the starting-quality feature through the normal response path.
+        BatchOutput {
+            policy_logits: vec![0.0; batch_size * NUM_ACTIONS],
+            p_success: features
+                .as_chunks::<FEATURE_DIM>()
+                .0
+                .iter()
+                .map(|row| row[91])
+                .collect(),
+            rem_steps: vec![1.0; batch_size],
+            expected_quality_ratio: vec![0.5; batch_size],
+        }
+    }
+}
+
+fn app_state() -> Arc<AppState> {
+    let backend: Arc<dyn NeuralBackend> = Arc::new(TestBackend(ModelInfo {
+        model_name: "test".into(),
+        schema: "cz-v4.1".into(),
+        encoder: "C".into(),
+        input_dim: FEATURE_DIM,
+        hidden_dim: 1,
+        num_blocks: 0,
+        num_actions: NUM_ACTIONS,
+        step_penalty: 0.001,
+        max_remaining_steps_scale: 60.0,
+        rules_version: RULES_VERSION.into(),
+        sha256: String::new(),
+        source_path: String::new(),
+        backend: "test".into(),
+    }));
+    let catalog = RaphaelCatalog::load_embedded().unwrap();
+    Arc::new(AppState {
+        engine: Mutex::new(InferenceEngine::new(Arc::clone(&backend), 16, 1)),
+        backend,
+        health_model: HealthModelInfo {
+            name: "test".into(),
+            epoch: None,
+            sha256: String::new(),
+            encoder: "C".into(),
+            input_dim: FEATURE_DIM,
+            num_actions: NUM_ACTIONS,
+            value_mode: "decomposed",
+            schema_version: "cz-v4.1".into(),
+            backend: "test".into(),
+        },
+        health_server: HealthServerInfo {
+            rules_version: RULES_VERSION.into(),
+            default_sims: 16,
+            oracle_threads: 1,
+            target_step_penalty: 0.001,
+            catalog_recipes: catalog.recipes.len(),
+            catalog_source: "embedded:gzip".into(),
+            disk_cache_enabled: false,
+            cache_dir: None,
+        },
+        catalog: Arc::new(catalog),
+        logger: JsonlLogger::new(None),
+    })
+}
+
+fn request() -> AdviseRequest {
+    serde_json::from_value(json!({
+        "craft_id": "a", "state_source": "preview",
+        "recipe": {
+            "is_expert": true, "durability": 40, "quality": 4000, "progress": 5000,
+            "quality_modifier": 100, "quality_divider": 180,
+            "progress_modifier": 100, "progress_divider": 180
+        },
+        "stats": { "craftsmanship": 5000, "control": 4500, "cp": 60 },
+        "state": { "step": 1, "durability": 40, "cp": 60 }
+    }))
+    .unwrap()
+}
+
+async fn advise(app: &Arc<AppState>, req: &AdviseRequest) -> Value {
+    let response = advise_handler(State(Arc::clone(app)), Ok(Json(req.clone()))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn step_limit_returns_terminal_and_preserves_service() {
+    let app = app_state();
+    let mut req = request();
+    req.state.step = 79;
+    assert!(advise(&app, &req).await["action"].is_string());
+    for (step, source) in [(80, "preview"), (81, "live")] {
+        req.state.step = step;
+        req.state_source = Some(source.into());
+        let body = advise(&app, &req).await;
+        assert_eq!(body["terminal"], true);
+        assert_eq!(body["can_finish"], false);
+        assert!(body["action"].is_null());
+        assert_eq!(body["sims"], 0);
+        assert_eq!(body["meta"]["decision_source"], "terminal");
+    }
+    req.state.step = 80;
+    req.state.progress = req.recipe.progress;
+    let completed = advise(&app, &req).await;
+    assert_eq!(completed["terminal"], true);
+    assert_eq!(completed["can_finish"], true);
+    let mut next = request();
+    next.state.step = 0;
+    assert!(advise(&app, &next).await["action"].is_string());
+}
+
+#[tokio::test]
+async fn invalid_action_inputs_are_rejected_before_search() {
+    let app = app_state();
+    let mut no_level = request();
+    no_level.stats.level = 0;
+    let mut negative_cp = request();
+    negative_cp.state.cp = -1;
+    for req in [no_level, negative_cp] {
+        let response = advise_handler(State(Arc::clone(&app)), Ok(Json(req))).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut valid = request();
+    valid.state.cp = 0;
+    let body = advise(&app, &valid).await;
+    assert!(body["action"].is_string());
+    assert_eq!(body["meta"]["cache_hit"], false);
+}
+
+#[test]
+fn empty_action_mask_is_recoverable_without_http_validation() {
+    let app = app_state();
+    let req = request();
+    let stats = CrafterStats {
+        cp: req.stats.cp,
+        ..CrafterStats::default()
+    };
+    let (ctx, _) = build_context(&app.catalog, &req.recipe.to_input(), stats, 0, None);
+    let mut engine = app.engine.lock().unwrap();
+    let mut state = req.state.to_sim_state();
+    for preview in [true, false] {
+        state.cp = -1;
+        assert!(
+            engine
+                .advise(&ctx, state, None, None, None, preview, None)
+                .is_err()
+        );
+        state.cp = 0;
+        let out = engine
+            .advise(&ctx, state, None, None, None, preview, None)
+            .unwrap();
+        assert!(out.action.is_some());
+    }
+}
+
+#[tokio::test]
+async fn starting_quality_isolated_across_previews_and_live_sessions() {
+    for (first, second) in [(0, 2000), (2000, 0)] {
+        let app = app_state();
+        let mut req = request();
+        req.state.quality = 2000;
+        for (quality, source, id, hit) in [
+            (first, "live", "a", false),
+            (second, "preview", "b", false),
+            (second, "live", "a", true),
+            (first, "preview", "b", true),
+        ] {
+            req.starting_quality = quality;
+            req.state_source = Some(source.into());
+            req.craft_id = Some(id.into());
+            let body = advise(&app, &req).await;
+            assert_eq!(body["heads"]["p_success"], f64::from(quality) / 4000.0);
+            assert_eq!(body["meta"]["cache_hit"], hit);
+        }
+    }
+}
+
+#[tokio::test]
+async fn poisoned_engine_reports_unavailable_then_rebuilds_on_advice() {
+    let app = app_state();
+    let req = request();
+    advise(&app, &req).await;
+    let worker = Arc::clone(&app);
+    let failure = std::thread::spawn(move || {
+        let _guard = worker.engine.lock().unwrap();
+        panic!("simulated worker failure");
+    });
+    assert!(failure.join().is_err());
+    let health = || health_handler(State(Arc::clone(&app)));
+    assert_eq!(
+        health().await.into_response().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let body = advise(&app, &req).await;
+    assert!(body["action"].is_string());
+    assert_eq!(body["meta"]["cache_hit"], false);
+    assert_eq!(health().await.into_response().status(), StatusCode::OK);
+}

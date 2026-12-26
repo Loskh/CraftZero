@@ -88,11 +88,6 @@ impl StochasticMCTS {
     }
 
     #[inline]
-    fn is_terminal_state(&self, state: &SimState) -> bool {
-        state.is_terminal(&self.ctx) || state.step >= self.ctx.max_steps
-    }
-
-    #[inline]
     fn terminal_reward(&self, state: &SimState) -> f64 {
         if state.is_completed(&self.ctx) && state.quality >= self.ctx.target_quality {
             (1.0 - self.config.step_penalty * state.step as f64).max(0.0)
@@ -293,7 +288,7 @@ impl StochasticMCTS {
                 continue;
             }
             let st = self.arena.decisions[id].state;
-            if self.is_terminal_state(&st) {
+            if st.is_search_terminal(&self.ctx) {
                 let tv = self.terminal_reward(&st);
                 let comp = if st.is_completed(&self.ctx) {
                     1.0_f32
@@ -673,6 +668,7 @@ impl StochasticMCTS {
         (self.config.gumbel_c_visit + f64::from(max_visits)) * self.config.gumbel_c_scale * gain * q
     }
 
+    /// Search a playable state. Use `try_search` if the root may have no legal actions.
     pub fn search<R: Rng + ?Sized>(
         &mut self,
         state: SimState,
@@ -682,18 +678,27 @@ impl StochasticMCTS {
         temperature: f64,
         add_noise: bool,
     ) -> SearchResult {
+        self.try_search(state, oracle, backend, rng, temperature, add_noise)
+            .expect("search requires a playable state")
+    }
+
+    pub fn try_search<R: Rng + ?Sized>(
+        &mut self,
+        state: SimState,
+        oracle: &ScenarioOracle,
+        backend: &dyn NeuralBackend,
+        rng: &mut R,
+        temperature: f64,
+        add_noise: bool,
+    ) -> Result<SearchResult, &'static str> {
         self.last_search_leaf_evals = 0;
         self.last_sims_executed = 0;
         self.last_tt_hits = 0;
 
-        let reused = self
-            .root
-            .is_some_and(|r| {
-                let n = &self.arena.decisions[r];
-                n.state == state
-                    && n.expanded
-                    && !(n.terminal && !self.is_terminal_state(&state))
-            });
+        let reused = self.root.is_some_and(|r| {
+            let n = &self.arena.decisions[r];
+            n.state == state && n.expanded && (!n.terminal || state.is_search_terminal(&self.ctx))
+        });
         self.last_tree_reused = reused;
 
         let root_id = if reused {
@@ -720,17 +725,16 @@ impl StochasticMCTS {
             .filter(|&i| root_mask[i])
             .map(|i| Action::from_u8(i as u8).unwrap())
             .collect();
-        assert!(
-            !legal_actions.is_empty(),
-            "StochasticMCTS::search called on state with no legal actions"
-        );
+        if legal_actions.is_empty() {
+            return Err("no legal actions at the search root");
+        }
 
         if legal_actions.len() == 1 {
             let only_a = legal_actions[0];
             let mut pi = [0.0_f32; NUM_ACTIONS];
             pi[only_a as usize] = 1.0;
             let root = &self.arena.decisions[root_id];
-            return SearchResult {
+            return Ok(SearchResult {
                 action: only_a,
                 policy: pi,
                 root_value: root.q_value(),
@@ -749,7 +753,7 @@ impl StochasticMCTS {
                 sims_executed: 0,
                 tt_hits: self.last_tt_hits,
                 tree_reused: self.last_tree_reused,
-            };
+            });
         }
 
         let mut log_priors = [-1e9_f64; NUM_ACTIONS];
@@ -942,7 +946,7 @@ impl StochasticMCTS {
                 .then_with(|| b.q_value.total_cmp(&a.q_value))
         });
 
-        SearchResult {
+        Ok(SearchResult {
             action: chosen,
             policy,
             root_value: root.q_value(),
@@ -955,6 +959,6 @@ impl StochasticMCTS {
             sims_executed: self.last_sims_executed,
             tt_hits: self.last_tt_hits,
             tree_reused: self.last_tree_reused,
-        }
+        })
     }
 }

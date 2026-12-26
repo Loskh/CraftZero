@@ -106,12 +106,25 @@ def test_http_422_and_health_and_v4_logs(tmp_path):
         assert r1.json()["meta"]["cache_hit"] is False
         assert r1.json()["meta"]["miracle_available_effective"] is True
 
+        for step, source in ((80, "preview"), (81, "readback")):
+            capped = dict(payload, state_source=source, state=dict(payload["state"], step=step))
+            result = client.post("/advise", json=capped)
+            assert result.status_code == 200, result.text
+            body = result.json()
+            assert body["terminal"] and not body["can_finish"]
+            assert body["action"] is None and body["sims"] == 0
+            assert body["meta"]["decision_source"] == "terminal"
+
         r2 = client.post("/advise", json=payload)
         assert r2.status_code == 200
+        assert r2.json()["action"] is not None
         assert r2.json()["meta"]["cache_hit"] is True
 
         bad = dict(payload, schema_version=1)
         assert client.post("/advise", json=bad).status_code == 422
+        for field, invalid in (("state", {"cp": -1}), ("stats", {"level": 0})):
+            bad = {**payload, field: {**payload[field], **invalid}}
+            assert client.post("/advise", json=bad).status_code == 422
 
 
 def test_logging_disabled_or_unwritable_does_not_block_advice(monkeypatch, tmp_path):

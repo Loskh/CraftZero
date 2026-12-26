@@ -116,6 +116,9 @@ class O1OracleMetricsCache:
 
         norm_s = _with_normal_condition(state)
         key = _solver_state_key(norm_s, 0, ctx.max_steps)
+        if state.heart_and_soul_active:
+            # Only the first HS action uses the observed condition.
+            key += (state.condition,)
         cached = self._metrics_cache.get(key)
         if cached is not None:
             return cached
@@ -144,7 +147,7 @@ class O1OracleMetricsCache:
                     continue
                 if s_after.durability <= 0 or s_after.step >= ctx.max_steps:
                     continue
-                sub_fin, sub_qub, sub_slb = self.query_norm_metrics(s_after, ctx)
+                sub_fin, sub_qub, sub_slb = self.query_norm_metrics(_with_normal_condition(s_after), ctx)
                 if sub_fin:
                     best_fin = True
                     if sub_qub > best_qub:

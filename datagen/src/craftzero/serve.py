@@ -54,7 +54,7 @@ class StatsPayload(BaseModel):
     craftsmanship: int
     control: int
     cp: int
-    level: int = 100
+    level: int = Field(default=100, ge=1)
     manipulation: bool = True
     splendorous_buff: bool = False
     specialist: bool = False
@@ -67,7 +67,7 @@ class StatePayload(BaseModel):
     progress: int = 0
     quality: int = 0
     durability: int = 70
-    cp: int = 600
+    cp: int = Field(default=600, ge=0)
     condition: int = 0
     inner_quiet: int = 0
     muscle_memory: int = 0
@@ -642,7 +642,7 @@ def create_serve_app(
         is_preview = req.state_source in _NON_LIVE_STATE_SOURCES
         with lock:
             ctx, oracle, evaluator, match, cache_hit, prepare_ms = _get_scenario(req)
-            if sim_state.is_terminal(ctx):
+            if sim_state.is_terminal(ctx) or sim_state.step >= ctx.max_steps:
                 if not is_preview and (req.craft_id, ctx) in craft_sessions:
                     sess = craft_sessions[(req.craft_id, ctx)]
                     if sess.mcts is not None:
