@@ -71,7 +71,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health_handler))
         .route("/advise", post(advise_handler))
         .route("/recipes/lookup", get(recipe_lookup_handler))
-        .route("/overlay", get(overlay::index_handler))
+        .route("/overlay", get(overlay::redirect_to_slash))
         .route("/overlay/", get(overlay::index_handler))
         .route("/overlay/index.html", get(overlay::index_handler))
         .route("/overlay/style.css", get(overlay::style_handler))

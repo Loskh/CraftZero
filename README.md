@@ -46,7 +46,7 @@ curl http://127.0.0.1:8765/health
 ACT OverlayPlugin URL (minimal icon + skill name + specialist / stellar / miracle toggles):
 
 ```text
-http://127.0.0.1:8765/overlay
+http://127.0.0.1:8765/overlay/
 ```
 
 See [docs/serve-api.md](docs/serve-api.md) for the full HTTP wire protocol, recipe lookup API, overlay setup, and CLI reference.

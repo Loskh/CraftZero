@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use axum::{
     extract::State,
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    http::{StatusCode, Uri, header},
+    response::{IntoResponse, Redirect, Response},
 };
 
 use crate::server::AppState;
@@ -69,6 +69,14 @@ fn serve_asset(state: &AppState, name: &str) -> Response {
         body,
     )
         .into_response()
+}
+
+pub async fn redirect_to_slash(uri: Uri) -> Response {
+    let target = match uri.query() {
+        Some(q) if !q.is_empty() => format!("/overlay/?{q}"),
+        _ => "/overlay/".to_string(),
+    };
+    Redirect::temporary(&target).into_response()
 }
 
 pub async fn index_handler(State(state): State<Arc<AppState>>) -> Response {

@@ -194,7 +194,7 @@ async fn main() -> Result<()> {
         .parse()
         .context("invalid listen host:port")?;
     println!(
-        "CraftZero Inference Server v1 listening on http://{addr}\n  model:   {} ({}, sha256={:.12}...)\n  catalog: {} ({catalog_recipes} recipes)\n  overlay: http://{addr}/overlay ({overlay_source})\n  cache:   {}\n  sims:    {} (oracle threads: {})",
+        "CraftZero Inference Server v1 listening on http://{addr}\n  model:   {} ({}, sha256={:.12}...)\n  catalog: {} ({catalog_recipes} recipes)\n  overlay: http://{addr}/overlay/ ({overlay_source})\n  cache:   {}\n  sims:    {} (oracle threads: {})",
         mi.model_name,
         mi.backend,
         mi.sha256,
