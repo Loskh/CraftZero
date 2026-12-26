@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DisableImplicitNamespaceImports>true</DisableImplicitNamespaceImports>
     <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
-    <Version>1.0.0</Version>
+    <Version>1.1.1</Version>
     <AssemblyName>CraftZeroExtension</AssemblyName>
     <RootNamespace>CraftZeroExtension</RootNamespace>
     <ActDir Condition="'$(ActDir)' == ''">D:\Games\FFXIV_Utils\ACT</ActDir>

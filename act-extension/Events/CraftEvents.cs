@@ -466,7 +466,7 @@ namespace CraftZeroExtension.Events
                 return new JObject
                 {
                     ["loaded"] = true,
-                    ["version"] = "1.0.0",
+                    ["version"] = typeof(CraftEvents).Assembly.GetName().Version.ToString(3),
                     ["subscribed"] = _subscribed,
                     ["packetCount"] = _packetCount,
                     ["lastOpcode"] = _lastOpcode,
