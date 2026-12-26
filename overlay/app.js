@@ -554,17 +554,9 @@
     logLinesReceived += 1;
     const type = line[0];
 
-    // 00: Game system log (craft start/finish/fail/cancel).
+    // 00: Game system log (kept for diagnostics; CraftZeroExtension owns craft lifecycle).
     if (type === "00") {
       pushRecentLog(line);
-      const msg = line[4] || "";
-      if (CRAFT_START_RE.test(msg)) {
-        resetSession();
-        session.active = true;
-      } else if (CRAFT_END_RE.test(msg)) {
-        session.active = false;
-        session.lastFingerprint = "";
-      }
       return;
     }
 
@@ -1185,8 +1177,9 @@
     const me = await fetchPrimaryCombatant();
     const maxCp = me && me.MaxCP > 0 ? me.MaxCP : currentMaxCp;
     const cp = me && typeof me.CurrentCP === "number" ? me.CurrentCP : maxCp;
-    const combatantBuffs = parseCombatantEffects(me);
-    const mergedBuffs = Object.assign({}, session.logBuffs, combatantBuffs);
+    const mergedBuffs = me && Array.isArray(me.Effects)
+      ? parseCombatantEffects(me)
+      : Object.assign({}, session.logBuffs);
 
     const syn = {
       itemName: `#${recipeInfo.recipe_id}`,
@@ -1233,18 +1226,6 @@
         return;
       }
 
-      const meta = await lookupCollectableMeta(rid);
-      session.collectableMetaRecipeId = rid;
-      session.collectableMeta = meta;
-      if (meta && meta.isCollectable) {
-        session.isCollectable = true;
-        session.collectabilityTiers = { low: meta.low, mid: meta.mid, high: meta.high };
-      } else {
-        session.isCollectable = false;
-        session.collectabilityTiers = { low: 0, mid: 0, high: 0 };
-      }
-      syncQualityTierSelect(session.isCollectable, session.collectabilityTiers);
-
       session.extState = {
         step: 0,
         progress: 0,
@@ -1252,13 +1233,48 @@
         durability: session.matchedRecipe.durability,
         condition: 0,
       };
-      await adviseFromExtension();
+
+      const craftIdSnapshot = session.craftId;
+      // Start initial advise immediately without blocking on external XIVAPI collectable lookup.
+      adviseFromExtension();
+
+      lookupCollectableMeta(rid).then((meta) => {
+        if (session.craftId !== craftIdSnapshot || !session.active) return;
+        session.collectableMetaRecipeId = rid;
+        session.collectableMeta = meta;
+        const prevTq = resolveTargetQuality(session.matchedRecipe, session.isCollectable, session.collectabilityTiers);
+        if (meta && meta.isCollectable) {
+          session.isCollectable = true;
+          session.collectabilityTiers = { low: meta.low, mid: meta.mid, high: meta.high };
+        } else {
+          session.isCollectable = false;
+          session.collectabilityTiers = { low: 0, mid: 0, high: 0 };
+        }
+        syncQualityTierSelect(session.isCollectable, session.collectabilityTiers);
+        const nextTq = resolveTargetQuality(session.matchedRecipe, session.isCollectable, session.collectabilityTiers);
+        if (nextTq !== prevTq) {
+          triggerRecompute();
+        }
+      });
       return;
     }
 
     if (d.kind === "step") {
       if (!session.matchedRecipe) {
-        const fallbackRid = Number.parseInt(settings.manualRecipeId, 10) || 0;
+        let fallbackRid = 0;
+        const extState = await Bridge.call({ call: "getCraftZeroState" }, 1000);
+        if (extState && Array.isArray(extState.recentEvents)) {
+          for (let i = extState.recentEvents.length - 1; i >= 0; i--) {
+            const evItem = extState.recentEvents[i];
+            if (evItem && evItem.kind === "start" && evItem.recipeId > 0) {
+              fallbackRid = Number(evItem.recipeId);
+              break;
+            }
+          }
+        }
+        if (!fallbackRid) {
+          fallbackRid = Number.parseInt(settings.manualRecipeId, 10) || 0;
+        }
         if (fallbackRid > 0) {
           session.source = "extension";
           session.active = true;
@@ -1279,7 +1295,7 @@
       }
 
       session.extState = {
-        step: Math.max(0, Number(d.step) || 0),
+        step: Math.max(0, (Number(d.step) || 1) - 1),
         progress: Math.max(0, Number(d.progress) || 0),
         quality: Math.max(0, Number(d.quality) || 0),
         durability: Number(d.durability) || 0,
