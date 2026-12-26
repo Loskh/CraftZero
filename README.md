@@ -49,7 +49,7 @@ ACT OverlayPlugin URL (minimal icon + skill name + specialist / stellar / miracl
 http://127.0.0.1:8765/overlay/
 ```
 
-See [docs/serve-api.md](docs/serve-api.md) for the full HTTP wire protocol, recipe lookup API, overlay setup, and CLI reference.
+For CN clients where OverlayPlugin's `getFFXIVCSAddonSlow('Synthesis')` returns `null`, build and load `act-extension/CraftZeroExtension.dll` (zero-opcode crafting packet extension adapted from `CactbotExtension`, with `MapEffect` removed). See [docs/serve-api.md](docs/serve-api.md) for the full HTTP wire protocol, recipe lookup API, overlay/extension setup, and CLI reference.
 
 ---
 

@@ -66,11 +66,30 @@
   NAME_TO_ACTION_ID.set("mastermend", 20);
   NAME_TO_ACTION_ID.set("跃动", 10);
 
-  // Common shared FFXIV Action IDs for exact log matching.
+  // FFXIV Action / CraftAction IDs -> CraftZero action ID (0..=37) for combo & usage tracking.
   const GAME_ACTION_ID_TO_CZ = {
     46843: 35, // 宇宙稳手
     41269: 37, // 奇迹之材
   };
+  function registerGameIds(czId, ids) {
+    for (const id of ids) {
+      GAME_ACTION_ID_TO_CZ[id] = czId;
+    }
+  }
+  function registerRange(czId, start, end) {
+    for (let id = start; id <= end; id++) {
+      GAME_ACTION_ID_TO_CZ[id] = czId;
+    }
+  }
+  registerGameIds(6, [100002, 100016, 100031, 100046, 100061, 100076, 100091, 100106]); // BasicTouch
+  registerGameIds(7, [100004, 100018, 100034, 100048, 100064, 100078, 100093, 100109]); // StandardTouch
+  registerGameIds(31, [100010, 100023, 100040, 100053, 100070, 100082, 100099, 100113]); // Observe
+  registerRange(18, 100379, 100386); // MuscleMemory
+  registerRange(19, 100387, 100394); // Reflect
+  registerRange(33, 100395, 100402); // CarefulObservation
+  registerRange(32, 100419, 100426); // HeartAndSoul
+  registerRange(34, 100459, 100466); // QuickInnovation
+  registerRange(30, 100475, 100482); // TrainedPerfection
 
   // Status ID -> state field mapping (verified via xivapi-v2 Status sheet).
   const STATUS_ID_TO_FIELD = {

@@ -293,4 +293,12 @@ ACT OverlayPlugin setup:
 2. In ACT -> **OverlayPlugin** -> **New** -> Type: `Custom` / Preset: `MiniParse`.
 3. Set the URL to `http://127.0.0.1:8765/overlay/` (`/overlay` redirects here automatically while preserving query parameters such as `?OVERLAY_WS=...`).
 4. By default the overlay displays only the recommended action icon (loaded via `xivapi-v2.xivcdn.com` with fallbacks to `v2.xivapi.com` and `cafemaker.wakingsands.com`), Chinese action name, a target quality tier dropdown (`0 品质` / `满品质` for regular recipes, plus the three collectability tiers for collectables mapped to `target_quality`), and three toggle checkboxes: **专家技能** (`specialist`), **宇宙稳手** (`stellar_steady_hand`), and **奇迹之材** (`material_miracle`).
-5. Hover the top-right corner and click `⚙` to configure player stats (craftsmanship/control/Manipulation/Splendorous), run `Synthesis` addon probes, or trigger a preview test call.
+5. Hover the top-right corner and click `⚙` to configure player stats (craftsmanship/control/Manipulation/Splendorous), run `Synthesis` / `CraftZeroExtension` probes, or trigger a preview test call.
+
+### ACT Extension (`act-extension/CraftZeroExtension.dll`)
+
+Because CN OverlayPlugin's bundled `FFXIVClientStructs` (6.4 offsets) returns `null` for `getFFXIVCSAddonSlow('Synthesis')`, `act-extension/` provides a zero-opcode-maintenance ACT plugin adapted from `CactbotExtension` (with `MapEffect` / `OpcodeManager` removed):
+
+- Matches crafting IPC packets by constant `EventId == 0x000A0001` and `ActorID` (no opcode updates required across patches).
+- Dispatches `onCraftZeroEvent` (`start` / `step` / `end` / `cancel`) and exposes `getCraftZeroState` for probe diagnostics.
+- Build with `dotnet build act-extension/CraftZeroExtension.csproj -c Release` (pass `-p:ActDir=<ACT_DIR>` if installed elsewhere), then load `act-extension/bin/Release/net48/CraftZeroExtension.dll` in ACT's plugin list.

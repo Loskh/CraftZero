@@ -125,6 +125,10 @@
     return {
       craftId: `cz-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       active: false,
+      source: "",
+      recipeId: 0,
+      startingQuality: 0,
+      extState: null,
       recipeKey: "",
       matchedRecipe: null,
       isCollectable: false,
@@ -955,6 +959,7 @@
       primaryPlayer,
       logLinesReceived,
       combatant: null,
+      craftZeroExtension: null,
       hudAddonPresent: null,
       synthesis: null,
       recentLogs: recentLogs.slice(),
@@ -978,14 +983,16 @@
     }
 
     elDebugSummary.textContent = "正在探测 OverlayPlugin 接口...";
-    const [verResp, langResp, rawSyn, rawHud] = await Promise.all([
+    const [verResp, langResp, extState, rawSyn, rawHud] = await Promise.all([
       Bridge.call({ call: "getVersion" }, 1500),
       Bridge.call({ call: "getLanguage" }, 1500),
+      Bridge.call({ call: "getCraftZeroState" }, 1500),
       Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Synthesis" }, 2500),
       Bridge.call({ call: "getFFXIVCSAddonSlow", name: "Hud" }, 2500),
     ]);
     report.version = verResp;
     report.language = langResp;
+    report.craftZeroExtension = extState;
     report.synthesis = rawSyn;
     report.hudAddonPresent = rawHud === null || rawHud === undefined ? false : (rawHud && rawHud.__error ? rawHud.__error : Object.keys(rawHud).length > 0);
 
@@ -1011,10 +1018,22 @@
       };
     }
 
+    if (extState && extState.loaded) {
+      summaryLines.push(
+        `CraftZeroExtension: 已加载 | 订阅=${extState.subscribed} | 已捕包=${extState.packetCount}` +
+        (extState.lastOpcode ? ` | opcode=0x${Number(extState.lastOpcode).toString(16).toUpperCase()}` : "")
+      );
+      if (extState.lastEvent) {
+        const le = extState.lastEvent;
+        summaryLines.push(`最近事件: ${le.kind} recipe=${le.recipeId} step=${le.step} P=${le.progress} Q=${le.quality} D=${le.durability} cond=${le.rawCondition}->${le.condition}`);
+      }
+    } else {
+      summaryLines.push("CraftZeroExtension: 未加载（请将 CraftZeroExtension.dll 加入 ACT 插件列表）");
+    }
+
     const syn = parseSynthesisAddon(rawSyn);
     if (rawSyn === null || rawSyn === undefined) {
-      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回 null");
-      summaryLines.push(`Hud Addon 可用: ${report.hudAddonPresent}`);
+      summaryLines.push("getFFXIVCSAddonSlow('Synthesis') 返回 null（国服 7.x 可使用 CraftZeroExtension）");
     } else if (rawSyn && rawSyn.__error) {
       summaryLines.push(`getFFXIVCSAddonSlow 调用异常: ${rawSyn.__error}`);
     } else if (typeof rawSyn === "object" && Object.keys(rawSyn).length === 0) {
@@ -1105,6 +1124,12 @@
       let maxCp = currentMaxCp;
       let combatantBuffs = {};
       if (me) {
+        if (!primaryPlayer.id && me.ID) {
+          primaryPlayer.id = Number(me.ID) || 0;
+        }
+        if (!primaryPlayer.name && me.Name) {
+          primaryPlayer.name = String(me.Name);
+        }
         if (me.Job >= 8 && me.Job <= 15 && me.Job !== currentJobId) {
           currentJobId = me.Job;
           syncSettingsUI();
@@ -1259,6 +1284,193 @@
     await requestAdvise(payload);
   }
 
+  async function fetchPrimaryCombatant() {
+    const query = primaryPlayer.id
+      ? { call: "getCombatants", ids: [primaryPlayer.id] }
+      : primaryPlayer.name
+        ? { call: "getCombatants", names: [primaryPlayer.name] }
+        : { call: "getCombatants" };
+    const combResp = await Bridge.call(query, 1500);
+    const combList = combResp && Array.isArray(combResp.combatants) ? combResp.combatants : [];
+    const me = combList[0] || null;
+    if (me) {
+      if (!primaryPlayer.id && me.ID) primaryPlayer.id = Number(me.ID) || 0;
+      if (!primaryPlayer.name && me.Name) primaryPlayer.name = String(me.Name);
+      if (me.Job >= 8 && me.Job <= 15 && me.Job !== currentJobId) {
+        currentJobId = me.Job;
+        syncSettingsUI();
+      }
+      if (me.Level > 0) currentLevel = me.Level;
+      if (me.MaxCP > 0) currentMaxCp = me.MaxCP;
+    }
+    return me;
+  }
+
+  async function lookupRecipeById(recipeId) {
+    if (!recipeId || recipeId <= 0) return null;
+    try {
+      const resp = await fetch(`${getServerBaseUrl()}/recipes/lookup?recipe_id=${recipeId}&level=${currentLevel}`);
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (data.matches && data.matches.length > 0) return data.matches[0];
+    } catch {
+      // Ignore.
+    }
+    return null;
+  }
+
+  async function adviseFromExtension() {
+    if (!session.active || !session.matchedRecipe || !session.extState) return;
+    const recipeInfo = session.matchedRecipe;
+    const es = session.extState;
+
+    if (es.progress >= recipeInfo.progress) {
+      renderDone(true);
+      return;
+    }
+    if (es.durability <= 0) {
+      renderDone(false);
+      return;
+    }
+
+    const me = await fetchPrimaryCombatant();
+    const maxCp = me && me.MaxCP > 0 ? me.MaxCP : currentMaxCp;
+    const cp = me && typeof me.CurrentCP === "number" ? me.CurrentCP : maxCp;
+    const combatantBuffs = parseCombatantEffects(me);
+    const mergedBuffs = Object.assign({}, session.logBuffs, combatantBuffs);
+
+    const syn = {
+      itemName: `#${recipeInfo.recipe_id}`,
+      conditionText: "",
+      condition: es.condition,
+      uiStep: es.step + 1,
+      step: es.step,
+      progress: es.progress,
+      maxProgress: recipeInfo.progress,
+      quality: es.quality,
+      maxQuality: recipeInfo.quality,
+      durability: es.durability,
+      maxDurability: recipeInfo.durability,
+      effects: {},
+    };
+
+    const payload = buildAdvisePayload(syn, recipeInfo, cp, maxCp, mergedBuffs);
+    if (!elDrawer.classList.contains("hidden")) {
+      updateDebugView(syn, cp, maxCp);
+    }
+    await requestAdvise(payload);
+  }
+
+  async function handleCraftExtensionEvent(ev) {
+    const d = (ev && ev.detail) ? ev.detail : ev;
+    if (!d || typeof d !== "object" || !d.kind) return;
+
+    if (d.kind === "start") {
+      const rid = Number(d.recipeId) || Number.parseInt(settings.manualRecipeId, 10) || 0;
+      resetSession();
+      session.active = true;
+      session.source = "extension";
+      session.recipeId = rid;
+      session.startingQuality = Number(d.startingQuality) || 0;
+
+      if (rid <= 0) {
+        renderError("未读取配方ID");
+        return;
+      }
+
+      session.matchedRecipe = await lookupRecipeById(rid);
+      if (!session.matchedRecipe) {
+        renderError(`未匹配配方 #${rid}`);
+        return;
+      }
+
+      const meta = await lookupCollectableMeta(rid);
+      session.collectableMetaRecipeId = rid;
+      session.collectableMeta = meta;
+      if (meta && meta.isCollectable) {
+        session.isCollectable = true;
+        session.collectabilityTiers = { low: meta.low, mid: meta.mid, high: meta.high };
+      } else {
+        session.isCollectable = false;
+        session.collectabilityTiers = { low: 0, mid: 0, high: 0 };
+      }
+      syncQualityTierSelect(session.isCollectable, session.collectabilityTiers);
+
+      session.extState = {
+        step: 0,
+        progress: 0,
+        quality: session.startingQuality,
+        durability: session.matchedRecipe.durability,
+        condition: 0,
+      };
+      await adviseFromExtension();
+      return;
+    }
+
+    if (d.kind === "step") {
+      if (!session.matchedRecipe) {
+        const fallbackRid = Number.parseInt(settings.manualRecipeId, 10) || 0;
+        if (fallbackRid > 0) {
+          session.source = "extension";
+          session.active = true;
+          session.recipeId = fallbackRid;
+          session.matchedRecipe = await lookupRecipeById(fallbackRid);
+        }
+      }
+      if (!session.matchedRecipe) return;
+
+      session.active = true;
+      session.source = "extension";
+
+      if (d.actionId > 0) {
+        const czId = Data.resolveActionId("", Number(d.actionId));
+        if (czId !== null) {
+          recordAction(czId);
+        }
+      }
+
+      session.extState = {
+        step: Math.max(0, Number(d.step) || 0),
+        progress: Math.max(0, Number(d.progress) || 0),
+        quality: Math.max(0, Number(d.quality) || 0),
+        durability: Number(d.durability) || 0,
+        condition: Math.max(0, Math.min(10, Number(d.condition) || 0)),
+      };
+
+      // Brief delay so client CP / Buff effects reflect the newly received step packet.
+      setTimeout(() => {
+        adviseFromExtension();
+      }, 60);
+      return;
+    }
+
+    if (d.kind === "end" || d.kind === "cancel") {
+      const completed = Boolean(
+        d.kind === "end" &&
+        session.matchedRecipe &&
+        session.extState &&
+        session.extState.progress >= session.matchedRecipe.progress
+      );
+      resetSession();
+      if (completed) {
+        renderDone(true);
+      } else {
+        renderIdle("等待制作");
+      }
+    }
+  }
+
+  function triggerRecompute() {
+    session.lastFingerprint = "";
+    if (session.source === "extension" && session.active && session.matchedRecipe && session.extState) {
+      adviseFromExtension();
+    } else if (Bridge.isAvailable()) {
+      pollOnce(false);
+    } else if (serverOnline) {
+      runDemoTest();
+    }
+  }
+
   function bindEvents() {
     elBtnSettings.addEventListener("click", () => {
       const hidden = elDrawer.classList.toggle("hidden");
@@ -1269,25 +1481,19 @@
     elOptSpecialist.addEventListener("change", () => {
       settings.useSpecialist = elOptSpecialist.checked;
       saveSettings();
-      session.lastFingerprint = "";
-      if (Bridge.isAvailable()) pollOnce(false);
-      else if (serverOnline) runDemoTest();
+      triggerRecompute();
     });
 
     elOptStellar.addEventListener("change", () => {
       settings.useStellarSteadyHand = elOptStellar.checked;
       saveSettings();
-      session.lastFingerprint = "";
-      if (Bridge.isAvailable()) pollOnce(false);
-      else if (serverOnline) runDemoTest();
+      triggerRecompute();
     });
 
     elOptMiracle.addEventListener("change", () => {
       settings.useMaterialMiracle = elOptMiracle.checked;
       saveSettings();
-      session.lastFingerprint = "";
-      if (Bridge.isAvailable()) pollOnce(false);
-      else if (serverOnline) runDemoTest();
+      triggerRecompute();
     });
 
     elOptQualityTier.addEventListener("change", () => {
@@ -1298,9 +1504,7 @@
         settings.qualityTier = val === "zero" ? "zero" : "max";
       }
       saveSettings();
-      session.lastFingerprint = "";
-      if (Bridge.isAvailable()) pollOnce(false);
-      else if (serverOnline) runDemoTest();
+      triggerRecompute();
     });
 
     elCfgCraft.addEventListener("change", () => {
@@ -1371,6 +1575,7 @@
     });
 
     Bridge.addListener("LogLine", handleLogLine);
+    Bridge.addListener("onCraftZeroEvent", handleCraftExtensionEvent);
   }
 
   function init() {
