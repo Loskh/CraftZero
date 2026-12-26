@@ -224,7 +224,8 @@ namespace CraftZeroExtension.Events
                         evt.hqChance = rawParams[11];
                         evt.durability = unchecked((int)rawParams[12]);
                         evt.durabilityDelta = unchecked((int)rawParams[13]);
-                        evt.rawCondition = rawParams[15];
+                        // [14] is the condition after the action; [15] is the previous condition.
+                        evt.rawCondition = rawParams[14];
                         evt.condition = (evt.rawCondition >= 1 && evt.rawCondition <= 11) ? (int)(evt.rawCondition - 1) : 0;
                         evt.flags = rawParams.Length > 16 ? rawParams[16] : 0;
                         evt.success = !(evt.durabilityDelta < 0 && evt.addedProgress == 0 && evt.addedQuality == 0);
