@@ -1,137 +1,114 @@
 # CraftZero
 
-Neural-guided MCTS crafting solver for Final Fantasy XIV (7.x), combining **Raphael** deterministic lower/upper-bound certificates with a decomposed-value policy/value network and Gumbel Sequential Halving search.
+**简体中文** | [English](README_EN.md)
 
-This repository is organized into three modules:
+CraftZero 是一个面向《最终幻想14》生产序贯决策的研究项目，结合了**校准离散随机模拟器**、**Raphael 确定性上下界证书**、**多配方条件化分解价值残差网络（ResNet-MLP）** 与 **Gumbel Sequential Halving 随机树搜索（Chance-Node MCTS）**，并由专家迭代（Expert Iteration, ExIt）驱动训练。
 
-| Module | Language | Purpose |
-| --- | --- | --- |
-| [`inference/`](inference/) | **Rust** | Zero-dependency standalone inference server (`craftzero-serve`), search engine, persistent disk cache (`CZSC0003`), parity/benchmark CLI (`craftzero-bench`), and Python FFI (`craftzero-ffi`) |
-| [`datagen/`](datagen/) | **Python** | Self-play / episode generation and replay dataset pipeline |
-| [`training/`](training/) | **Python** | Network training, model souping, evaluation, and `.pt` → `.safetensors` export |
-
-> **v1 Release Status**: The standalone Windows Rust inference engine (`craftzero-serve`) is the primary v1 deliverable. It ships with the embedded FFXIV recipe catalog (13,892 recipes, gzip-compressed inside the binary) and runs pure-Rust SIMD MLP inference with no Python, PyTorch, or CUDA runtime required.
+> [!NOTE]
+> **仓库状态说明**：本仓库目前正在持续整理与重构中，现阶段已完成独立推理引擎（`inference/`）的抽离与开放；自博弈数据生成、模型训练及基准评测模块与对应文档将在整理完成后逐步补齐。
 
 ---
 
-## Quick Start (Windows v1 Inference Server)
+## 算法架构与工作原理
 
-Download or unpack the release bundle (`craftzero-serve-win-x64/`) containing:
+FFXIV 的生产过程构成了典型的带约束有限步马尔可夫决策过程（Constrained Stochastic MDP）：状态转移包含非平稳的随机球色刷新、有成功率的动作以及限时增益机制。传统静态宏求解器难以应对庞大的随机分支空间，而纯神经网络策略缺乏硬性完结保证。CraftZero 采用**精确符号求解证书与神经引导随机树搜索协同**的双层决策架构：
 
-- `craftzero-serve.exe` — Generic `x86-64` + PGO + fat LTO (safe default for any 64-bit CPU)
-- `craftzero-serve-avx2.exe` — `x86-64-v3` (AVX2/FMA) + PGO + fat LTO (recommended for most modern CPUs)
-- `craftzero-serve-avx512.exe` — `x86-64-v4` (AVX-512) + PGO + fat LTO (Zen 4/5 & AVX-512 Intel CPUs)
-- `exit44_soup.safetensors` — Model weights (`cz-v4.1`, fp32, 15.06 MB)
+```mermaid
+flowchart TD
+    State["当前状态 s_t<br/>(配方参数 · 工匠属性 · 进展/品质/耐久/CP/Buff/球色)"] --> Cert["符号精确求解与 O(1) 边界查表<br/>FinishSolver · QualityUpperBound · StepLowerBound"]
+    Cert --> Mask["安全动作掩码 (Safety Masking)<br/>过滤后继无法保证推满进展的动作 → 安全动作集 A_safe(s_t)"]
+    Mask --> Handoff{"严格确定性接管判定<br/>是否存在全分支稳过目标品质的路线<br/>或 |A_safe(s_t)| = 1？"}
 
-Start the server:
+    Handoff -- "是 (确定性区间)" --> Det["确定性最优策略接管<br/>直接执行零风险保底路线"]
+    Handoff -- "否 (随机博弈区间)" --> MCTS["Gumbel Sequential Halving MCTS<br/>显式展开 Decision / Chance 节点"]
+
+    subgraph SearchLoop["随机树搜索与神经符号叶节点评估"]
+        MCTS --> Trans["校准离散随机状态转移模型<br/>动作成败分支 × 球色状态转移分布 + DAG 置换表 / 跨步树复用"]
+        Trans --> Enc["神经符号特征编码器<br/>盘面状态 + 球色先验 + 叶节点 O(1) 符号上下界特征"]
+        Enc --> Net["条件化残差网络 (ResNet-MLP)<br/>合法动作先验 π_θ + 分解价值头 (p_success, rem_steps, E[Q])"]
+        Net --> MCTS
+    end
+
+    Det --> Act["输出当前步最优动作 a_t*"]
+    MCTS --> Act
+```
+
+### 核心算法设计
+
+1. **校准离散随机环境建模**
+   精确对齐游戏内的整数截断进展/品质计算公式、跨职业统一制作动作、各球色状态的确定性与强制转移规则（如最高品质转低品质、好兆头转高品质、普通四球状态强制回退等）以及限时球色分布覆盖机制，并结合社区实测数据集按配方组校准专家与宇宙任务的球色转移先验。
+2. **$O(1)$ 符号求解证书与严格接管（Symbolic Certificates & Strict Handoff）**
+   扩展自 Raphael 的 `FinishSolver`、`QualityUpperBound` 与 `StepLowerBound` 精确动态规划表，在决策闭环中同时承担三项算法职责：
+   - **安全掩码（Safety Masking）**：一步前瞻校验动作后继的 `can_finish` 证书，从根源上消除作业进展不足导致的失败（零炸锅硬约束）；
+   - **神经符号特征注入**：将 $O(1)$ 查表所得的品质理论上界与最少剩余步数下界注入网络编码，提升跨配方与跨属性区间的价值估计泛化能力；
+   - **严格接管（Strict Handoff）**：一旦证书证明当前盘面在最坏球色序列下仍可稳达目标品质，立即切入确定性最优序列收尾，避免无谓的随机博弈。
+3. **多配方条件化分解价值网络（Decomposed-Value ResNet-MLP）**
+   采用融合盘面特征、球色先验与符号边界的轻量残差 MLP 架构。不同于单一标量价值回归，网络在输出带协同抑制掩码的策略先验 $\pi_\theta$ 的同时，显式预测三路**分解价值头（Decomposed Value Heads）**：达标概率 `p_success`、预计剩余步数 `rem_steps` 与期望品质比 `expected_quality_ratio`，再结合步数惩罚合成为搜索效用值。
+4. **Chance-Node Gumbel Sequential Halving 搜索**
+   针对低模拟预算下的多动作随机分支问题，搜索层在根节点使用无放回 Gumbel-Top-$k$ 采样与 Sequential Halving 逐轮折半分配预算，树内显式区分玩家动作节点（Decision Nodes）与环境随机节点（动作成败 × 球色刷新 Chance Nodes），配合有向无环图（DAG）置换表消除不同工序到达同一盘面的重复评估，并在相邻步之间复用已探索子树。
+
+关于纯 Rust SIMD 推理后端、Workspace Crate 划分与持久化求解表压缩缓存的工程细节，参见 [docs/architecture.md](docs/architecture.md)。
+
+---
+
+## 推理服务与源码构建（`inference/`）
+
+### Windows 独立可执行程序运行
+
+从 [Releases](https://github.com/Loskh/CraftZero/releases) 获取预编译包 `craftzero-serve-win-x64.zip`（内置压缩配方目录，无 Python / PyTorch / CUDA 依赖），解压后保持可执行文件与 `.safetensors` 模型权重文件位于同一目录：
+
+- `craftzero-serve-avx2.exe` — `x86-64-v3`（AVX2/FMA）+ PGO + fat LTO（推荐主流现代 CPU 使用）
+- `craftzero-serve-avx512.exe` — `x86-64-v4`（AVX-512）+ PGO + fat LTO（适用于 AMD Zen 4/5 与支持 AVX-512 的 Intel CPU）
+- `craftzero-serve.exe` — 通用 `x86-64` + PGO + fat LTO（兼容所有 64 位 CPU）
+
+启动推理服务（默认监听 `http://127.0.0.1:8765`，持久化求解缓存默认位于 `<exe_dir>\cache\solver`）：
 
 ```powershell
 .\craftzero-serve-avx2.exe
 ```
 
-Default settings:
-- Listens on `http://127.0.0.1:8765`
-- Auto-discovers `exit44_soup.safetensors` beside the executable
-- Uses the embedded gzip recipe catalog (override with `--catalog` or placing `raphael_catalog.json` beside the `.exe`)
-- Uses `--sims 512` by default
-- Persists Raphael solver precomputation tables in `<exe_dir>\cache\solver` (`--cache-max-mb 2048`, disable with `--no-cache`)
-- Writes daily JSONL logs to `logs/serve` (disable with `--no-log`)
-
-Health check:
+状态检查与内置目录查询：
 
 ```powershell
 curl http://127.0.0.1:8765/health
+curl "http://127.0.0.1:8765/recipes/lookup?recipe_id=36208"
 ```
 
-ACT OverlayPlugin URL (minimal icon + skill name + specialist / stellar / miracle toggles):
+完整的 `POST /advise` HTTP 协议定义、动作枚举对照表及命令行参数说明见 [docs/serve-api.md](docs/serve-api.md)。
 
-```text
-http://127.0.0.1:8765/overlay/
-```
-
-For CN clients where OverlayPlugin's `getFFXIVCSAddonSlow('Synthesis')` returns `null`, build and load `act-extension/CraftZeroExtension.dll` (zero-opcode crafting packet extension adapted from `CactbotExtension`, with `MapEffect` removed). See [docs/serve-api.md](docs/serve-api.md) for the full HTTP wire protocol, recipe lookup API, overlay/extension setup, and CLI reference.
-
----
-
-## Model: `exit44_soup` (`cz-v4.1`)
-
-| Property | Value |
-| --- | --- |
-| Schema | `cz-v4.1` |
-| Encoder | `C` (`input_dim = 131`) |
-| Architecture | Residual MLP (`hidden_dim = 512`, `num_blocks = 6`, `3,763,754` params) |
-| Action Space | `38` actions |
-| Value Mode | `decomposed` (`p_success`, `rem_steps`, `expected_quality_ratio`) |
-| Step Penalty | `0.001` (`max_remaining_steps_scale = 60.0`) |
-| Rules Version | `7.x-20261226.1` |
-| Weights Format | `safetensors` (fp32, 15.06 MB) |
-
----
-
-## Verified Benchmarks (AMD Ryzen 5 9600X)
-
-### Parity vs Python Reference
-
-All three PGO builds (`generic`, `avx2`, `avx512`) pass parity checks against the Python reference:
-
-| Suite | Samples | Result |
-| --- | --- | --- |
-| `rules_10k` | 10,000 | `mismatches=0`, `max_dist_diff=0.000e0` |
-| `robust_dominated_200` | 200 | `mismatches=0` |
-| `oracle_encoder_nn_1k` | 999 | `ora_m=0`, `hb_m=0`, `safe_m=0`, `max_feat=0.000e0`, `max_logit=6.199e-6`, `max_ps=7.004e-7`, `max_rem=4.578e-5 (rel=2.658e-6)`, `max_eq=5.364e-7` |
-
-### `val_7x` Simulation Budget Scaling (128 seeds, 18 cases, 6,912 crafts)
-
-Measured with `craftzero-serve` / `craftzero-bench` (`avx512 + PGO`, single-thread uncontended turn latency):
-
-| `sims` | Macro HQ | Recipe | Gear | Distribution | Bust | Lost Guar. | Avg Steps | `lat_1t` p50 | `lat_1t` p95 | `lat_1t` p99 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 192 | 91.90% | 90.23% | 97.66% | 87.81% | 0.00% | 0 | 30.63 | 12.18 ms | 38.85 ms | 117.30 ms |
-| **512 (default)** | **93.42%** | **92.77%** | **98.12%** | **89.38%** | **0.00%** | **0** | **30.66** | **31.62 ms** | **38.50 ms** | **51.78 ms** |
-| 1024 | 93.95% | 94.04% | 98.44% | 89.38% | 0.00% | 0 | 30.22 | 63.46 ms | 77.88 ms | 91.03 ms |
-
-### PGO + Multi-Target SIMD Comparison (Ryzen 5 9600X)
-
-| Binary | `batch=1` p50 | `batch=1` p95 | `batch=8` p50 | `batch=8` p95 | 1T Turn p50 | Size |
-| --- | --- | --- | --- | --- | --- | --- |
-| `generic` (`x86-64`) + PGO | 3.546 ms | 4.942 ms | 0.662 ms | 0.792 ms | 12.09 ms | ~3.63 MB |
-| `avx2` (`x86-64-v3`) + PGO | **0.139 ms** | **0.217 ms** | **0.615 ms** | **0.866 ms** | **11.87 ms** | ~3.63 MB |
-| `avx512` (`x86-64-v4`) + PGO | 0.155 ms | 0.258 ms | 0.650 ms | 1.027 ms | 12.02 ms | ~3.63 MB |
-
-### Persistent Solver Disk Cache (`CZSC0003`, Async Write)
-
-Parallel block-level slot-diff + progress-dictionary + Zstd (level 1) binary cache cuts cache size by **~4×** vs. raw flat dumps while preserving parallel zero-per-slot-alloc warm loads directly into `BumpPool`:
-
-| Recipe ID | Type | Cache Size | Cold Build | Warm Load | Speedup |
-| --- | --- | --- | --- | --- | --- |
-| `37391` | Cosmic | 39.5 MB | 756.1 ms | 64.6 ms | **11.7×** |
-| `36208` | Expert | 60.1 MB | 1090.0 ms | 92.3 ms | **11.8×** |
-| `37002` | Heavy Expert | 262.9 MB | 5172.6 ms | 355.3 ms | **14.6×** |
-
----
-
-## Building from Source
+### 从源码编译 Rust 推理引擎
 
 ```powershell
-# Standard release build
-cargo build --manifest-path inference/Cargo.toml --release -p craftzero-serve -p craftzero-ffi
+# 标准 Release 构建
+cargo build --manifest-path inference/Cargo.toml --release -p craftzero-serve
 
-# Multi-target PGO + fat LTO (requires llvm-tools-preview via rustup)
+# 多目标指令集 PGO + fat LTO 发行构建（需通过 rustup 安装 llvm-tools-preview）
 powershell -NoProfile -ExecutionPolicy Bypass -File inference/scripts/build_release.ps1 -Targets generic,avx2,avx512
 ```
 
-For Python development (`datagen/` and `training/`):
+---
 
-```powershell
-ruff check datagen/ training/ tests/
-pytest -q tests/
-```
+## 求解日志
 
-See [docs/architecture.md](docs/architecture.md) for crate boundaries, cache layout, and export details.
+`craftzero-serve` 默认按本地日期将请求与决策记录写入 `logs/serve/YYYY-MM-DD.jsonl`（路径相对于工作目录）。可通过 `--log-dir <路径>` 更改日志目录，或使用 `--no-log` 关闭文件记录。
+
+- **正常请求记录**：每行对应一次 `POST /advise`。记录包含接收时间戳、模型元信息（名称、SHA-256、编码器与协议标识）、服务运行参数与规则版本、请求载荷、配方解析与校准结果（匹配来源、`rlvl`、基础进展/品质、球色表来源及下一步球色分布）、$O(1)$ 求解器边界、缓存命中与准备/求解耗时拆解、决策来源、实际目标品质及搜索预算。`response` 字段包含推荐动作、耗时、可用的模型分解评估头、候选动作列表与 `meta` 摘要；触发直接确定性收尾或已处于终局的请求不包含搜索评分。
+- **异常与边界说明**：请求校验失败或求解异常（HTTP `422` / `500`）按真实状态码记录错误类型、错误消息与耗时。日志中可能包含预演类请求步骤，不能单凭日志直接推断实际执行的动作序列。日志文件不会自动清理。
 
 ---
 
-## Licenses
+## 致谢（Acknowledgements）
 
-- CraftZero code: [MIT License](LICENSE)
-- Vendored/adapted Raphael solver crates (`raphael-sim`, `raphael-solver`): [MIT License](LICENSE-RAPHAEL)
+CraftZero 的研究与实现得益于 FFXIV 生产社区的开源项目与实测数据，特此致谢：
+
+- **[Raphael-rs](https://github.com/KonaeAkira/raphael-rs)**（KonaeAkira）：提供了高性能的 FFXIV 生产模拟内核与帕累托前沿求解器。本项目中的 `raphael-sim` 与 `raphael-solver` 基于其源码改编扩展，构成了精确上下界证书与确定性接管的基础。
+- **[FFXIV Teamcraft](https://github.com/ffxiv-teamcraft/ffxiv-teamcraft)**（`@ffxiv-teamcraft/simulator`）：提供了权威的制作数值公式参考、状态转移回退逻辑以及模拟器一致性对拍基准。
+- **[The precise odds of expert recipe conditions](https://www.reddit.com/r/ffxiv/comments/1sfzcwn/the_precise_odds_of_expert_recipe_conditions/)**（`r/ffxiv` 社区研究与公开数据集）：特别感谢作者对各专家配方与宇宙探索任务球色概率分布的系统性实测与公开分享，为本项目的随机环境建模与校准提供了关键依据。
+
+---
+
+## 开源协议（Licenses）
+
+- **CraftZero 主体源代码**：采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 授权。
+- **预训练模型权重与数据产物（如 `.safetensors`）**：采用 [CC BY-NC-SA 4.0（署名-非商业性使用-相同方式共享 4.0 国际）](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans) 授权。
+- **内置并改编的 Raphael 求解器组件（`raphael-sim`、`raphael-solver`）**：保留上游 [Apache License 2.0](LICENSE-RAPHAEL) 授权声明（与 AGPL-3.0 兼容组合分发）。
