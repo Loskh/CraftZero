@@ -8,7 +8,7 @@ from statistics import median, quantiles
 from craftzero.pipeline.evaluation import benchmark_case, cases_for
 from craftzero.pipeline.gear import INPUT, eligible
 from craftzero.sim.recipe import CrafterStats
-from craftzero.v4.panels import catalog
+from craftzero.v4.panels import catalog, gear_7x
 from craftzero.v4.sampling import context, split, targets
 
 # Use the carpenter clone of each signature so exactly the same HQ items are equipped.
@@ -16,7 +16,7 @@ from craftzero.v4.sampling import context, split, targets
 TOOLS_ARMOR_720 = (44411, 44422, 44432, 44433, 44434, 44435, 44436)
 ACCESSORIES_690 = (43340, 43341, 43342, 43343, 43343)
 ACCESSORIES_750 = (47194, 47195, 47196, 47197, 47197)
-OUTFITS = (
+NON_OVERMELDED = (
     (
         "low",
         "i690",
@@ -60,18 +60,53 @@ def workload(ctx):
     )
 
 
+def hard_outfits(max_cp):
+    """Keep the original labels so the two frozen runs can be compared by seed."""
+    for grade, outfit, profile, ids in NON_OVERMELDED:
+        gear_type = "unmelded" if grade == "unmelded" else "safe_slots"
+        stats = outfit_stats(ids, melded=gear_type == "safe_slots")
+        if stats.cp > max_cp:
+            raise ValueError(f"Invalid level-100 benchmark gear: {profile}")
+        yield (
+            "hard",
+            stats,
+            dict(
+                grade=grade,
+                outfit=outfit,
+                items=ids,
+                gear=profile,
+                gear_type=gear_type,
+                stats=asdict(stats),
+                food="none",
+                meal=None,
+                potion=None,
+            ),
+        )
+
+    # The high build from the regular test panel is an additional matched control.
+    stats = gear_7x("p73_bis_tc", "ceviche_cunning", specialist=True)
+    yield (
+        "bis",
+        stats,
+        dict(
+            grade="high",
+            outfit="i750_bis_plus",
+            gear="p73_bis_tc",
+            gear_type="high",
+            stats=asdict(stats),
+            food="both",
+            meal="ceviche_hq",
+            potion="cunning_hq",
+        ),
+    )
+
+
 def hard_panel():
     reference = [x["ctx"] for x in cases_for("val_7x", None)]
     min_work = median(map(workload, reference))
     max_durability = quantiles(x["recipe"]["durability"] for x in reference)[2]
     max_cp = quantiles(x["stats"]["cp"] for x in reference)[0]
-    builds = []
-    for grade, outfit, profile, ids in OUTFITS:
-        gear_type = "unmelded" if grade == "unmelded" else "safe_slots"
-        stats = outfit_stats(ids, melded=gear_type == "safe_slots")
-        if stats.cp > max_cp:
-            raise ValueError(f"Invalid level-100 benchmark gear: {profile}")
-        builds.append((grade, outfit, profile, ids, gear_type, stats))
+    builds = list(hard_outfits(max_cp))
 
     cases = []
     c = catalog()
@@ -86,27 +121,19 @@ def hard_panel():
             continue
         tiers = targets(rid, recipe.quality)
         goal = next((k for k in ("hq", "required", "tier3") if k in tiers), None)
-        if goal is None or not all(eligible(rid, b[-1]) for b in builds):
+        if goal is None or not all(eligible(rid, stats) for _, stats, _ in builds):
             continue
         rows = []
-        for grade, outfit, profile, ids, gear_type, stats in builds:
+        for prefix, _, build in builds:
             row = dict(
-                label=f"hard-{gid}-{outfit}",
+                label=f"{prefix}-{gid}-{build['outfit']}",
                 axis="unseen",
                 group=gid,
                 rid=rid,
                 band=group["band"],
                 expert=recipe.is_expert,
                 cosmic=c.recipes[rid].is_cosmic,
-                grade=grade,
-                outfit=outfit,
-                items=ids,
-                gear=profile,
-                gear_type=gear_type,
-                stats=asdict(stats),
-                food="none",
-                meal=None,
-                potion=None,
+                **build,
                 initial=0,
                 shift=0,
                 miracle="off",

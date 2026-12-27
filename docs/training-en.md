@@ -56,29 +56,32 @@ The first model is the reference. For a complete acceptance run, put the chosen 
 
 Both methods run in the same Rust benchmark binary. The policy-only method chooses the highest legal prior with the network's usual Raphael features. The serving method adds deterministic routes, handoff, finishing and MCTS. Search randomness is isolated from the paired environment stream. Compare `historical` on the 18 frozen `val_7x` cases with equal weight per axis. The desired serving macro success rate matches or exceeds the champion with zero failures to complete and zero lost guarantees. The eight `history` regressions are independent.
 
-For the new panels, `primary` equally weights available targets and low/typical builds within each unseen group, then averages groups. High gear and Trained Eye are separate. See `summary.csv`, `cases.csv`, `report.md` and `report.json` for success, full quality, tier downgrades, failures, lost guarantees, separate mean steps for completed and successful games, and paired differences with 95% intervals from 2,000 bootstrap resamples of paired seeds. Keep the per-seed JSONL for inspection. Limited evaluations are marked in the report.
+For the general `val` and `test` panels, `primary` equally weights available targets and low/typical builds within each unseen group, then averages groups. High gear and Trained Eye are separate. See `summary.csv`, `cases.csv`, `report.md` and `report.json` for success, full quality, tier downgrades, failures, lost guarantees, separate mean steps for completed and successful games, and paired differences with 95% intervals from 2,000 bootstrap resamples of paired seeds. Keep the per-seed JSONL for inspection. Limited evaluations are marked in the report.
 
 ### Level-100 stress test
 
-Run [the 25 frozen `test_hard` cases](../data/benchmarks/test_hard_v1.json) separately after choosing a candidate. They reuse five held-out recipe groups from `test`. Keep their scores separate to avoid counting groups twice. No `--scenarios` directory is needed.
+Run [the 30 frozen `test_hard` cases](../data/benchmarks/test_hard_v1.json) separately after choosing a candidate. They reuse five held-out recipe groups from `test`. Keep their scores separate to avoid counting groups twice. No `--scenarios` directory is needed.
 
 ```bash
 uv run craftzero evaluate --panel test_hard --models exit44_soup.safetensors runs/bootstrap/candidate.safetensors --sims 512 --seeds 300 --threads 0 --out runs/bootstrap/test_hard
 ```
 
-Each group uses a level-100 unsynced carpenter recipe and a level-100 player. Targets are full HQ quality, tier three for collectables or an explicit mission requirement. All five builds use HQ items of at least i690. One is unmelded and the other four use only guaranteed slots. Each must pass both stat gates. Starts use zero quality, no consumables, no specialization and no Material Miracle.
+Each group uses the same level-100 unsynced carpenter recipe across builds. The player starts at level 100 with zero quality and no Material Miracle. Targets are maximum quality for HQ, tier three for collectables or an explicit mission requirement. Items must be at least i690 and each build must pass both stat gates.
 
-| Section | Equipment | Craftsmanship / control / CP |
-| --- | --- | --- |
-| `i690` | Full i690 | 4760 / 4405 / 580 |
-| `i720_690` | i720 tools and armor, i690 accessories | 5210 / 4705 / 581 |
-| `i720_750_unmelded` | i720 tools and armor, i750 accessories, no materia | 5120 / 4565 / 550 |
-| `i720_750` | i720 tools and armor, i750 accessories, guaranteed slots | 5252 / 4749 / 599 |
-| `i750` | Full i750 | 5536 / 4992 / 599 |
+The report groups results only by outfit. Each outfit weights the five recipes equally and reports policy-only and serving outcomes separately. The measured `exit44_soup` baseline below uses 1,500 games per outfit per method, environment seeds 0–299 and 512 simulations per search. Serving had zero failures to complete and zero lost guarantees on every outfit.
 
-Estimate workload as `required progress / base progress + remaining target quality / base quality`. Select groups at i690 using the `val_7x` median workload (at least 82.58), upper quartile durability (at most 70) and lower quartile CP (at most 610.25 on every build). All five builds share the same goals and environment seeds. This static filter cannot predict policy success. Expert status only affects reporting, with three groups under `non_expert_recipe` and two under `expert_recipe`.
+| Section | Equipment | Craftsmanship / control / CP | Policy success | Serving success |
+| --- | --- | --- | ---: | ---: |
+| `i690` | Full i690, guaranteed slots | 4760 / 4405 / 580 | 21.07% | 36.20% |
+| `i720_690` | i720 tools and armor, i690 accessories, guaranteed slots | 5210 / 4705 / 581 | 24.07% | 43.40% |
+| `i720_750_unmelded` | i720 tools and armor, i750 accessories, no materia | 5120 / 4565 / 550 | 21.13% | 35.13% |
+| `i720_750` | i720 tools and armor, i750 accessories, guaranteed slots | 5252 / 4749 / 599 | 23.40% | 47.53% |
+| `i750` | Full i750, guaranteed slots | 5536 / 4992 / 599 | 24.87% | 52.40% |
+| `i750_bis_plus` | i750 full BiS overmelds, HQ consumables and specialization | 5981 / 5481 / 787 | 58.27% | 98.47% |
 
-The `primary` score weights `i690` and `i720_690` equally within each group and averages the five groups. Compare `i720_690` with `i720_750` to isolate the effect of upgrading all five accessories. Compare `i720_750_unmelded` with `i720_750` to measure the effect of melding the same items. Rebuild the frozen file with `uv run python -m craftzero.benchmarks`.
+The first five outfits use no consumables or specialization. The sixth uses the general test panel's `p73_bis_tc` build with `ceviche_hq`, `cunning_hq` and specialization. Its difference from the i750 guaranteed-slot build includes all of these bonuses.
+
+At i690, workload (`required progress / base progress + remaining target quality / base quality`) must reach the `val_7x` median of 82.58. Durability cannot exceed the upper quartile of 70. The lower quartile CP ceiling of 610.25 applies to the first five builds. BiS uses the same recipes, targets and environment seeds. Rebuild the frozen file with `uv run python -m craftzero.benchmarks`. Use a new output directory when moving from the 25-case panel.
 
 ## Checks
 

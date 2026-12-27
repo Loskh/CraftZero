@@ -1,9 +1,10 @@
+import json
 from collections import Counter
 from statistics import median
 
 from craftzero.benchmarks import hard_panel, workload
 from craftzero.pipeline.artifacts import digest
-from craftzero.pipeline.evaluation import cases_for, tags
+from craftzero.pipeline.evaluation import cases_for, summarize, tags
 from craftzero.pipeline.gear import INPUT, eligible
 from craftzero.v4.materials import qualities
 from craftzero.v4.panels import catalog
@@ -13,7 +14,7 @@ from craftzero.v4.sampling import context, split, targets, verify_case
 def test_hard_panel_matches_frozen_held_out_cases():
     cases = cases_for("test_hard", None)
     assert digest(hard_panel()) == digest(cases)
-    assert len(cases) == len({x["label"] for x in cases}) == 25
+    assert len(cases) == len({x["label"] for x in cases}) == 30
     groups = split()["groups"]
     threshold = median(workload(x["ctx"]) for x in cases_for("val_7x", None))
     for x in cases:
@@ -21,8 +22,14 @@ def test_hard_panel_matches_frozen_held_out_cases():
         assert group["side"] == "test" and x["rid"] in group["usable"]
         assert not catalog().recipes[x["rid"]].max_level_scaling
         assert x["ctx"]["recipe"]["job_level"] == x["stats"]["level"] == 100
-        assert x["initial"] == x["shift"] == 0 and x["food"] == "none"
-        assert not x["stats"]["specialist"] and x["miracle"] == "off"
+        assert x["initial"] == x["shift"] == 0 and x["miracle"] == "off"
+        if x["outfit"] == "i750_bis_plus":
+            assert x["stats"]["specialist"] and x["gear"] == "p73_bis_tc"
+            assert (x["food"], x["meal"], x["potion"]) == ("both", "ceviche_hq", "cunning_hq")
+            stats = x["ctx"]["stats"]
+            assert (stats["craftsmanship"], stats["control"], stats["cp"]) == (5981, 5481, 787)
+        else:
+            assert not x["stats"]["specialist"] and x["food"] == "none"
         assert x["goal"] in {"hq", "required", "tier3"}
         if x["grade"] == "low":
             assert workload(x["ctx"]) >= threshold
@@ -33,7 +40,7 @@ def test_hard_panel_matches_frozen_held_out_cases():
         # Both HQ accessory upgrades are benchmark-only combinations.
         if x["outfit"] not in {"i720_750", "i720_750_unmelded"}:
             verify_case(x)
-    assert Counter(x["expert"] for x in cases) == {False: 15, True: 10}
+    assert Counter(x["expert"] for x in cases) == {False: 18, True: 12}
     assert not {"36202", "36997"}.intersection(x["group"] for x in cases)
 
 
@@ -47,15 +54,18 @@ def test_hard_panel_outfits_and_sections():
         "i750": [750] * 12,
     }
     for x in cases:
+        # The BiS build is verified against its named profile, not an itemized safe-slot set.
+        if x["outfit"] == "i750_bis_plus":
+            continue
         items = [INPUT["gear"][str(i)] for i in x["items"]]
         assert [i["slot"] for i in items] == [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 12]
         assert [i["ilvl"] for i in items] == levels[x["outfit"]]
         assert all(i["hq"] and catalog().recipes[x["rid"]].job_id in i["jobs"] for i in items)
         assert not items[-1]["unique"]
-        assert ("primary" in tags(x, "test_hard")) == (x["outfit"] in {"i690", "i720_690"})
+    outfits = set(levels) | {"i750_bis_plus"}
     for gid in {x["group"] for x in cases}:
         rows = [x for x in cases if x["group"] == gid]
-        assert {x["outfit"] for x in rows} == levels.keys()
+        assert {x["outfit"] for x in rows} == outfits
         builds = {x["outfit"]: x for x in rows}
         upgrade = builds["i720_750"]
         assert upgrade["items"] == builds["i720_690"]["items"][:7] + builds["i750"]["items"][7:]
@@ -69,7 +79,41 @@ def test_hard_panel_outfits_and_sections():
             == 1
         )
     counts = Counter(k for x in cases for k in tags(x, "test_hard"))
-    assert counts["primary"] == 10
-    assert counts["non_expert_recipe"] == 15 and counts["expert_recipe"] == 10
-    assert counts["unmelded"] == 5 and counts["safe_slots"] == 20 and counts["no_overmeld"] == 25
-    assert all(counts[k] == 5 for k in levels)
+    assert counts == dict.fromkeys(outfits, 5)
+
+
+def test_hard_report_pairs_models_only_within_each_outfit(tmp_path):
+    cases = cases_for("test_hard", None)
+    files = []
+    for model in ("reference", "candidate"):
+        path = tmp_path / f"{model}.jsonl"
+        files.append((model, path))
+        with path.open("w") as stream:
+            for c in cases:
+                for budget in (0, 512):
+                    hit = model == "candidate" and c["outfit"] == "i750_bis_plus" and budget == 512
+                    result = dict(
+                        seed=0,
+                        success=hit,
+                        quality=c["target_quality"] if hit else 0,
+                        bust=False,
+                        guaranteed=False,
+                        lost_guar=False,
+                        steps=1,
+                        searches=0,
+                        sims_executed=0,
+                        latencies_ms=[],
+                    )
+                    print(
+                        json.dumps(dict(label=c["label"], budget=budget, result=result)),
+                        file=stream,
+                    )
+    summary, detail = summarize("test_hard", cases, files, 1, 512)
+    expected = list(dict.fromkeys(c["outfit"] for c in cases))
+    assert len(expected) == 6
+    assert [row["section"] for row in summary] == expected * 4
+    assert all(row["outfit"] in expected for row in detail)
+    for row in summary:
+        assert row["cases"] == row["games"] == 5
+        if row["model"] == "candidate":
+            assert row["delta"] == float(row["section"] == "i750_bis_plus" and row["budget"] == 512)

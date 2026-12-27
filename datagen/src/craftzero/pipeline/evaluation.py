@@ -91,6 +91,8 @@ def measures(case, rows):
 
 
 def tags(c, panel):
+    if panel == "test_hard":
+        return [c["outfit"]]
     axis = c["axis"]
     if panel == "val_7x":
         return ["historical", axis]
@@ -106,10 +108,6 @@ def tags(c, panel):
     ]
     if c["expert"]:
         labels.append("expert_recipe")
-    if panel == "test_hard":
-        labels.append(c["outfit"])
-        if not c["expert"]:
-            labels.append("non_expert_recipe")
     if c["cosmic"]:
         labels.append("cosmic_recipe")
     if c["gear_type"] in {"mixed", "scrip", "safe_slots", "unmelded", "leveling"}:
@@ -164,6 +162,7 @@ def summarize(panel, cases, files, seeds, sims):
     for c in cases:
         for name in tags(c, panel):
             sections[name].append(c)
+    section_names = list(sections) if panel == "test_hard" else sorted(sections)
     reference = {}
     for i, (model, path) in enumerate(files):
         metrics = {0: {}, sims: {}}
@@ -188,7 +187,11 @@ def summarize(panel, cases, files, seeds, sims):
                         axis=c["axis"],
                         rid=c["rid"],
                         goal=c.get("goal"),
-                        grade=c.get("grade"),
+                        **(
+                            {"outfit": c["outfit"]}
+                            if panel == "test_hard"
+                            else {"grade": c.get("grade")}
+                        ),
                         budget=budget,
                         method="serve" if budget else "net",
                         target_quality=c["ctx"]["target_quality"],
@@ -200,8 +203,8 @@ def summarize(panel, cases, files, seeds, sims):
         for budget in (0, sims):
             if metrics[budget].keys() != by_label.keys():
                 raise ValueError("Incomplete Rust evaluation")
-            for name, subset in sorted(sections.items()):
-                summary, vec = aggregate(subset, metrics[budget], hits[budget], name)
+            for name in section_names:
+                summary, vec = aggregate(sections[name], metrics[budget], hits[budget], name)
                 key = (budget, "section", name)
                 if not i:
                     reference[key] = vec

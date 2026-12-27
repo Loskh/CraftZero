@@ -645,6 +645,121 @@
     ]
   },
   {
+    "label": "bis-35830-i750_bis_plus",
+    "axis": "unseen",
+    "group": "35830",
+    "rid": 35833,
+    "band": "regular",
+    "expert": false,
+    "cosmic": false,
+    "grade": "high",
+    "outfit": "i750_bis_plus",
+    "gear": "p73_bis_tc",
+    "gear_type": "high",
+    "stats": {
+      "craftsmanship": 5981,
+      "control": 5481,
+      "cp": 787,
+      "level": 100,
+      "specialist": true,
+      "delineations": 3,
+      "manipulation": true,
+      "splendorous_buff": false
+    },
+    "food": "both",
+    "meal": "ceviche_hq",
+    "potion": "cunning_hq",
+    "initial": 0,
+    "shift": 0,
+    "miracle": "off",
+    "goal": "hq",
+    "tiers": {
+      "hq": 16500
+    },
+    "target_quality": 16500,
+    "ctx": {
+      "recipe": {
+        "name": "raphael_35833",
+        "rlvl": 710,
+        "progress": 7500,
+        "quality": 16500,
+        "durability": 70,
+        "progress_divider": 170,
+        "quality_divider": 150,
+        "progress_modifier": 90,
+        "quality_modifier": 75,
+        "conditions_flag": 15,
+        "is_expert": false,
+        "condition_probs": [
+          0.71,
+          0.25,
+          0.04,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "stellar_steady_hand_charges": 0,
+        "job_level": 100,
+        "recipe_id": 35833,
+        "force_normal": true,
+        "condition_version": "7.x-20261226.1/base",
+        "condition_source": "teamcraft",
+        "condition_samples": null,
+        "condition_note": "no matched group"
+      },
+      "stats": {
+        "craftsmanship": 5981,
+        "control": 5481,
+        "cp": 787,
+        "level": 100,
+        "specialist": true,
+        "delineations": 3,
+        "manipulation": true,
+        "splendorous_buff": false
+      },
+      "base_progress": 318,
+      "base_quality": 300,
+      "active_conditions": [
+        [
+          0,
+          0.71
+        ],
+        [
+          1,
+          0.25
+        ],
+        [
+          2,
+          0.04
+        ]
+      ],
+      "max_steps": 80,
+      "starting_quality": 0,
+      "target_quality": 16500,
+      "decision_delay": 0.4
+    },
+    "ratio": 1.0,
+    "env_force_normal": true,
+    "env_condition_probs": [
+      0.71,
+      0.25,
+      0.04,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  {
     "label": "hard-36220-i690",
     "axis": "unseen",
     "group": "36220",
@@ -1360,6 +1475,135 @@
     ]
   },
   {
+    "label": "bis-36220-i750_bis_plus",
+    "axis": "unseen",
+    "group": "36220",
+    "rid": 36220,
+    "band": "cosmic_expert",
+    "expert": true,
+    "cosmic": true,
+    "grade": "high",
+    "outfit": "i750_bis_plus",
+    "gear": "p73_bis_tc",
+    "gear_type": "high",
+    "stats": {
+      "craftsmanship": 5981,
+      "control": 5481,
+      "cp": 787,
+      "level": 100,
+      "specialist": true,
+      "delineations": 3,
+      "manipulation": true,
+      "splendorous_buff": false
+    },
+    "food": "both",
+    "meal": "ceviche_hq",
+    "potion": "cunning_hq",
+    "initial": 0,
+    "shift": 0,
+    "miracle": "off",
+    "goal": "tier3",
+    "tiers": {
+      "tier1": 16440,
+      "tier2": 19180,
+      "tier3": 24660
+    },
+    "target_quality": 24660,
+    "ctx": {
+      "recipe": {
+        "name": "raphael_36220",
+        "rlvl": 746,
+        "progress": 10000,
+        "quality": 27400,
+        "durability": 55,
+        "progress_divider": 180,
+        "quality_divider": 180,
+        "progress_modifier": 100,
+        "quality_modifier": 100,
+        "conditions_flag": 243,
+        "is_expert": true,
+        "condition_probs": [
+          0.30000000000000004,
+          0.12,
+          0.0,
+          0.0,
+          0.19,
+          0.12,
+          0.15,
+          0.12,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "stellar_steady_hand_charges": 0,
+        "job_level": 100,
+        "recipe_id": 36220,
+        "force_normal": false,
+        "condition_version": "7.x-20261226.1/base",
+        "condition_source": "community:41",
+        "condition_samples": null,
+        "condition_note": "Moon EX+ I Main"
+      },
+      "stats": {
+        "craftsmanship": 5981,
+        "control": 5481,
+        "cp": 787,
+        "level": 100,
+        "specialist": true,
+        "delineations": 3,
+        "manipulation": true,
+        "splendorous_buff": false
+      },
+      "base_progress": 334,
+      "base_quality": 339,
+      "active_conditions": [
+        [
+          0,
+          0.30000000000000004
+        ],
+        [
+          1,
+          0.12
+        ],
+        [
+          4,
+          0.19
+        ],
+        [
+          5,
+          0.12
+        ],
+        [
+          6,
+          0.15
+        ],
+        [
+          7,
+          0.12
+        ]
+      ],
+      "max_steps": 80,
+      "starting_quality": 0,
+      "target_quality": 24660,
+      "decision_delay": 0.4
+    },
+    "ratio": 0.9,
+    "env_force_normal": false,
+    "env_condition_probs": [
+      0.30000000000000004,
+      0.12,
+      0.0,
+      0.0,
+      0.19,
+      0.12,
+      0.15,
+      0.12,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  {
     "label": "hard-37000-i690",
     "axis": "unseen",
     "group": "37000",
@@ -1969,6 +2213,121 @@
       },
       "base_progress": 294,
       "base_quality": 275,
+      "active_conditions": [
+        [
+          0,
+          0.86
+        ],
+        [
+          1,
+          0.12
+        ],
+        [
+          2,
+          0.02
+        ]
+      ],
+      "max_steps": 80,
+      "starting_quality": 0,
+      "target_quality": 18500,
+      "decision_delay": 0.4
+    },
+    "ratio": 1.0,
+    "env_force_normal": true,
+    "env_condition_probs": [
+      0.86,
+      0.12,
+      0.02,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "label": "bis-37000-i750_bis_plus",
+    "axis": "unseen",
+    "group": "37000",
+    "rid": 37000,
+    "band": "cosmic",
+    "expert": false,
+    "cosmic": true,
+    "grade": "high",
+    "outfit": "i750_bis_plus",
+    "gear": "p73_bis_tc",
+    "gear_type": "high",
+    "stats": {
+      "craftsmanship": 5981,
+      "control": 5481,
+      "cp": 787,
+      "level": 100,
+      "specialist": true,
+      "delineations": 3,
+      "manipulation": true,
+      "splendorous_buff": false
+    },
+    "food": "both",
+    "meal": "ceviche_hq",
+    "potion": "cunning_hq",
+    "initial": 0,
+    "shift": 0,
+    "miracle": "off",
+    "goal": "hq",
+    "tiers": {
+      "hq": 18500
+    },
+    "target_quality": 18500,
+    "ctx": {
+      "recipe": {
+        "name": "raphael_37000",
+        "rlvl": 751,
+        "progress": 5000,
+        "quality": 18500,
+        "durability": 25,
+        "progress_divider": 170,
+        "quality_divider": 150,
+        "progress_modifier": 90,
+        "quality_modifier": 75,
+        "conditions_flag": 995,
+        "is_expert": false,
+        "condition_probs": [
+          0.86,
+          0.12,
+          0.02,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "stellar_steady_hand_charges": 0,
+        "job_level": 100,
+        "recipe_id": 37000,
+        "force_normal": true,
+        "condition_version": "7.x-20261226.1/base",
+        "condition_source": "serve:rlvl751-non-expert",
+        "condition_samples": null,
+        "condition_note": "non-expert cosmic rlvl=751; four-color base pool inferred from 37391"
+      },
+      "stats": {
+        "craftsmanship": 5981,
+        "control": 5481,
+        "cp": 787,
+        "level": 100,
+        "specialist": true,
+        "delineations": 3,
+        "manipulation": true,
+        "splendorous_buff": false
+      },
+      "base_progress": 318,
+      "base_quality": 300,
       "active_conditions": [
         [
           0,
@@ -2740,6 +3099,139 @@
     ]
   },
   {
+    "label": "bis-37521-i750_bis_plus",
+    "axis": "unseen",
+    "group": "37521",
+    "rid": 37521,
+    "band": "cosmic_expert",
+    "expert": true,
+    "cosmic": true,
+    "grade": "high",
+    "outfit": "i750_bis_plus",
+    "gear": "p73_bis_tc",
+    "gear_type": "high",
+    "stats": {
+      "craftsmanship": 5981,
+      "control": 5481,
+      "cp": 787,
+      "level": 100,
+      "specialist": true,
+      "delineations": 3,
+      "manipulation": true,
+      "splendorous_buff": false
+    },
+    "food": "both",
+    "meal": "ceviche_hq",
+    "potion": "cunning_hq",
+    "initial": 0,
+    "shift": 0,
+    "miracle": "off",
+    "goal": "tier3",
+    "tiers": {
+      "tier1": 9750,
+      "tier2": 11700,
+      "tier3": 16575
+    },
+    "target_quality": 16575,
+    "ctx": {
+      "recipe": {
+        "name": "raphael_37521",
+        "rlvl": 729,
+        "progress": 8500,
+        "quality": 19500,
+        "durability": 60,
+        "progress_divider": 180,
+        "quality_divider": 180,
+        "progress_modifier": 100,
+        "quality_modifier": 100,
+        "conditions_flag": 1491,
+        "is_expert": true,
+        "condition_probs": [
+          0.25,
+          0.17,
+          0.0,
+          0.0,
+          0.12,
+          0.0,
+          0.11,
+          0.15,
+          0.1,
+          0.0,
+          0.1
+        ],
+        "stellar_steady_hand_charges": 0,
+        "job_level": 100,
+        "recipe_id": 37521,
+        "force_normal": false,
+        "condition_version": "7.x-20261226.1/base",
+        "condition_source": "community:20",
+        "condition_samples": null,
+        "condition_note": "Oizys EX A (no action)"
+      },
+      "stats": {
+        "craftsmanship": 5981,
+        "control": 5481,
+        "cp": 787,
+        "level": 100,
+        "specialist": true,
+        "delineations": 3,
+        "manipulation": true,
+        "splendorous_buff": false
+      },
+      "base_progress": 334,
+      "base_quality": 339,
+      "active_conditions": [
+        [
+          0,
+          0.25
+        ],
+        [
+          1,
+          0.17
+        ],
+        [
+          4,
+          0.12
+        ],
+        [
+          6,
+          0.11
+        ],
+        [
+          7,
+          0.15
+        ],
+        [
+          8,
+          0.1
+        ],
+        [
+          10,
+          0.1
+        ]
+      ],
+      "max_steps": 80,
+      "starting_quality": 0,
+      "target_quality": 16575,
+      "decision_delay": 0.4
+    },
+    "ratio": 0.85,
+    "env_force_normal": false,
+    "env_condition_probs": [
+      0.25,
+      0.17,
+      0.0,
+      0.0,
+      0.12,
+      0.0,
+      0.11,
+      0.15,
+      0.1,
+      0.0,
+      0.1
+    ]
+  },
+  {
     "label": "hard-37523-i690",
     "axis": "unseen",
     "group": "37523",
@@ -3349,6 +3841,121 @@
       },
       "base_progress": 294,
       "base_quality": 275,
+      "active_conditions": [
+        [
+          0,
+          0.86
+        ],
+        [
+          1,
+          0.12
+        ],
+        [
+          2,
+          0.02
+        ]
+      ],
+      "max_steps": 80,
+      "starting_quality": 0,
+      "target_quality": 21000,
+      "decision_delay": 0.4
+    },
+    "ratio": 1.0,
+    "env_force_normal": true,
+    "env_condition_probs": [
+      0.86,
+      0.12,
+      0.02,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "label": "bis-37523-i750_bis_plus",
+    "axis": "unseen",
+    "group": "37523",
+    "rid": 37523,
+    "band": "cosmic",
+    "expert": false,
+    "cosmic": true,
+    "grade": "high",
+    "outfit": "i750_bis_plus",
+    "gear": "p73_bis_tc",
+    "gear_type": "high",
+    "stats": {
+      "craftsmanship": 5981,
+      "control": 5481,
+      "cp": 787,
+      "level": 100,
+      "specialist": true,
+      "delineations": 3,
+      "manipulation": true,
+      "splendorous_buff": false
+    },
+    "food": "both",
+    "meal": "ceviche_hq",
+    "potion": "cunning_hq",
+    "initial": 0,
+    "shift": 0,
+    "miracle": "off",
+    "goal": "required",
+    "tiers": {
+      "required": 21000
+    },
+    "target_quality": 21000,
+    "ctx": {
+      "recipe": {
+        "name": "raphael_37523",
+        "rlvl": 751,
+        "progress": 1600,
+        "quality": 21000,
+        "durability": 40,
+        "progress_divider": 170,
+        "quality_divider": 150,
+        "progress_modifier": 90,
+        "quality_modifier": 75,
+        "conditions_flag": 995,
+        "is_expert": false,
+        "condition_probs": [
+          0.86,
+          0.12,
+          0.02,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "stellar_steady_hand_charges": 0,
+        "job_level": 100,
+        "recipe_id": 37523,
+        "force_normal": true,
+        "condition_version": "7.x-20261226.1/base",
+        "condition_source": "serve:rlvl751-non-expert",
+        "condition_samples": null,
+        "condition_note": "non-expert cosmic rlvl=751; four-color base pool inferred from 37391"
+      },
+      "stats": {
+        "craftsmanship": 5981,
+        "control": 5481,
+        "cp": 787,
+        "level": 100,
+        "specialist": true,
+        "delineations": 3,
+        "manipulation": true,
+        "splendorous_buff": false
+      },
+      "base_progress": 318,
+      "base_quality": 300,
       "active_conditions": [
         [
           0,
