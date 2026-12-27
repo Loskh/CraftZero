@@ -42,14 +42,15 @@ def is_value_observation(d=None):
 
 def validate(c, e):
     s = replace(SimState.initial(c), material_miracle_available=e["timing"] != "off")
-    stream = np.random.default_rng(e["seed"]).random((c.max_steps + 12, 2))
+    env_rng = np.random.default_rng(e["seed"])
     proof = e["proof"]
     if proof["white"]:
         assert white(s, c, proof["actions"])
     if proof["guarantee"]:
         assert proof["white"] and robust(s, c, proof["actions"])
     count = 0
-    for d, (u, v) in zip(e["decisions"], stream[: len(e["decisions"])], strict=True):
+    for d in e["decisions"]:
+        assert s.step < c.max_steps, f"Action past step limit for seed {e['seed']}"
         a = Action(d["action"])
         assert asdict(s) == d["state"] and is_action_legal(s, c, a, prune_noop=False)
         count += a == Action.MATERIAL_MIRACLE
@@ -61,13 +62,16 @@ def validate(c, e):
             pi[k] = p
         assert np.all(pi >= 0) and np.isclose(pi.sum(), 1) and not pi[~mask].any()
         yield s, mask, pi, d
-        s, ok = draw(s, c, a, u, v)
+        s, ok = draw(s, c, a, *env_rng.random(2))
         assert d["success"] == ok and d["condition"] == s.condition
     assert count <= 1 and asdict(s) == e["final"]
     assert e["hit"] == goal(s, c) and e["completed"] == s.is_completed(c)
     assert e["quality"] == (min(1, s.quality / c.recipe.quality) if s.is_completed(c) else 0)
     assert not proof["guarantee"] or e["hit"]
-    assert s.is_terminal(c) or s.step >= c.max_steps
+    assert s.is_terminal(c) or s.step == c.max_steps, (
+        f"Truncated craft: recipe={c.recipe.recipe_id}, seed={e['seed']}, "
+        f"step={s.step}/{c.max_steps}, actions={len(e['decisions'])}"
+    )
 
 
 def terminal_choices(c, s, legal):

@@ -115,7 +115,7 @@ def play(case, oracle, c, env, model, method, budget, n, start, proof, *, openin
 
     rows = []
     for seed in range(SEED + start, SEED + start + n):
-        stream = np.random.default_rng(seed).random((c.max_steps + 12, 2))
+        env_rng = np.random.default_rng(seed)
         s = replace(SimState.initial(c), material_miracle_available=case.miracle != "off")
         if handoff is not None:
             handoff.reset()
@@ -126,9 +126,7 @@ def play(case, oracle, c, env, model, method, budget, n, start, proof, *, openin
         )
         trace = []
         active = 0
-        for u, v in stream:
-            if s.is_terminal(c) or s.step >= c.max_steps:
-                break
+        while not s.is_terminal(c) and s.step < c.max_steps:
             active += int(s.material_miracle_remaining_seconds > 0)
             if case.miracle == "fixed" and s.step >= 3 and s.material_miracle_available:
                 a = Action.MATERIAL_MIRACLE
@@ -137,7 +135,7 @@ def play(case, oracle, c, env, model, method, budget, n, start, proof, *, openin
                 a = decide_net(obs) if method == "net" else decide_serve(obs)
             if not is_action_legal(s, c, a, prune_noop=False):
                 raise ValueError((s, a))
-            s, success = draw(s, env, a, u, v)
+            s, success = draw(s, env, a, *env_rng.random(2))
             if episode_mcts is not None:
                 episode_mcts.advance_root(int(a), s)
             trace.append([int(a), int(success), s.condition])
@@ -197,7 +195,16 @@ def worker(job):
                 opening_route = solve_opening_certificate(c, oracle, HandoffConfig())
                 prepare_ms = (time.perf_counter() - t) * 1000
             data = play(
-                case, oracle, c, env, model, method, budget, n, start, proof,
+                case,
+                oracle,
+                c,
+                env,
+                model,
+                method,
+                budget,
+                n,
+                start,
+                proof,
                 opening_route=opening_route,
             )
             data["extra_prepare_ms"] = prepare_ms

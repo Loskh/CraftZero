@@ -114,9 +114,10 @@ def rollout(
     explore: ExplorationConfig | None = None,
 ):
     s = replace(SimState.initial(c), material_miracle_available=timing != "off")
-    rng = np.random.default_rng(seed)
-    stream = rng.random((c.max_steps + 12, 2))
-    cf_rng = np.random.default_rng(seed + 7919)
+    # Final Appraisal can recur without advancing the step counter. Draw per
+    # action and keep search and exploration independent of the replay seed stream.
+    env_rng = np.random.default_rng(seed)
+    search_rng, cf_rng = env_rng.spawn(2)
     cf_open = bool(
         explore and explore.cf_opening_prob > 0 and cf_rng.random() < explore.cf_opening_prob
     )
@@ -128,9 +129,7 @@ def rollout(
     if route and not robust(s, c, route):
         raise ValueError("invalid certificate")
     handoff = StrictHandoffController(c, oracle, ev)
-    for u, v in stream:
-        if s.is_terminal(c) or s.step >= c.max_steps:
-            break
+    while not s.is_terminal(c) and s.step < c.max_steps:
         mask = legal_action_mask(s, c)
         metrics = ev.query_metrics(s, c)
         pi = np.zeros(len(mask))
@@ -175,7 +174,7 @@ def rollout(
                 oracle,
                 ev,
                 budget,
-                rng,
+                search_rng,
                 temperature=temp,
                 add_noise=add_noise,
                 gumbel_max_considered=max_cons,
@@ -194,7 +193,7 @@ def rollout(
             mask[a] = True
         if not np.isclose(pi.sum(), 1.0) or pi[~mask].sum() > 1e-6:
             raise ValueError((pi, mask))
-        after, ok = draw(s, c, a, u, v)
+        after, ok = draw(s, c, a, *env_rng.random(2))
         decisions.append(
             dict(
                 state=asdict(s),
