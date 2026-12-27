@@ -351,14 +351,36 @@ dependencies = [
 name = "craftzero-core"
 version = "0.1.0"
 dependencies = [
- "flate2",
+ "craftzero-data",
  "raphael-sim",
  "raphael-solver",
  "rayon",
  "rustc-hash",
  "serde",
- "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "craftzero-data"
+version = "0.1.0"
+dependencies = [
+ "craftzero-core",
+ "flate2",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craftzero-engine"
+version = "0.1.0"
+dependencies = [
+ "craftzero-core",
+ "craftzero-data",
+ "craftzero-nn",
+ "craftzero-search",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -370,6 +392,18 @@ dependencies = [
  "raphael-solver",
  "rayon",
  "rustc-hash",
+]
+
+[[package]]
+name = "craftzero-inference"
+version = "0.1.0"
+dependencies = [
+ "craftzero-core",
+ "craftzero-data",
+ "craftzero-engine",
+ "craftzero-nn",
+ "craftzero-search",
+ "serde_json",
 ]
 
 [[package]]
@@ -390,6 +424,7 @@ name = "craftzero-search"
 version = "0.1.0"
 dependencies = [
  "craftzero-core",
+ "craftzero-data",
  "craftzero-nn",
  "lru",
  "rand",
@@ -406,9 +441,10 @@ dependencies = [
  "chrono",
  "clap",
  "craftzero-core",
+ "craftzero-data",
+ "craftzero-engine",
  "craftzero-nn",
  "craftzero-search",
- "serde",
  "serde_json",
  "tokio",
 ]

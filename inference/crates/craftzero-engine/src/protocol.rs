@@ -9,6 +9,8 @@ pub struct RecipePayload {
     pub recipe_id: Option<u32>,
     #[serde(default)]
     pub is_expert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_cosmic: Option<bool>,
     #[serde(default = "default_job_level")]
     pub job_level: u8,
     #[serde(default)]
@@ -48,6 +50,7 @@ impl RecipePayload {
         RecipeInput {
             recipe_id: self.recipe_id,
             is_expert: self.is_expert,
+            is_cosmic: self.is_cosmic,
             job_level: self.job_level,
             rlvl: self.rlvl,
             conditions_flag: self.conditions_flag,
@@ -271,6 +274,9 @@ impl AdviseRequest {
         {
             return Err("sims must be in 1..=2048".to_string());
         }
+        if self.recipe.quality < 0 || self.stats.cp < 0 {
+            return Err("recipe quality and stats.cp must be nonnegative".to_string());
+        }
         if self.recipe.durability <= 0 || self.recipe.progress <= 0 {
             return Err("recipe durability and progress must be positive".to_string());
         }
@@ -377,53 +383,6 @@ pub fn is_preview_source(source: Option<&str>) -> bool {
     )
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct RecipeLookupQuery {
-    #[serde(default)]
-    pub recipe_id: Option<u32>,
-    #[serde(default)]
-    pub item_id: Option<u32>,
-    #[serde(default)]
-    pub job_id: Option<u32>,
-    #[serde(default)]
-    pub durability: Option<i32>,
-    #[serde(default)]
-    pub progress: Option<i32>,
-    #[serde(default)]
-    pub quality: Option<i32>,
-    #[serde(default)]
-    pub level: Option<u8>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct RecipeLookupItem {
-    pub recipe_id: u32,
-    pub job_id: u32,
-    pub class_job_id: u32,
-    pub item_id: u32,
-    pub is_expert: bool,
-    pub is_cosmic: bool,
-    pub job_level: u8,
-    pub rlvl: i32,
-    pub conditions_flag: u32,
-    pub durability: i32,
-    pub progress: i32,
-    pub quality: i32,
-    pub progress_divider: i32,
-    pub progress_modifier: i32,
-    pub quality_divider: i32,
-    pub quality_modifier: i32,
-    pub stellar_steady_hand_charges: u8,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct RecipeLookupResponse {
-    pub matches: Vec<RecipeLookupItem>,
-    pub total: usize,
-}
-
 pub fn resolve_observed_action(obs: Option<&ObservedActionInput>) -> Option<Action> {
     match obs? {
         ObservedActionInput::Id(id) => Action::from_u8(*id),
@@ -474,7 +433,10 @@ pub fn round_probs_map(dist: &[(Condition, f64)]) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for &(cond, p) in dist {
         if p > 0.0 {
-            out.insert(cond.name().to_string(), (p * 1_000_000.0).round() / 1_000_000.0);
+            out.insert(
+                cond.name().to_string(),
+                (p * 1_000_000.0).round() / 1_000_000.0,
+            );
         }
     }
     out
@@ -483,9 +445,8 @@ pub fn round_probs_map(dist: &[(Condition, f64)]) -> BTreeMap<String, f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craftzero_core::{
-        RaphaelCatalog, ScenarioOracle, build_context, encode_state, is_action_legal,
-    };
+    use craftzero_core::{ScenarioOracle, encode_state, is_action_legal};
+    use craftzero_data::{RaphaelCatalog, build_context};
 
     #[test]
     fn non_specialist_request_matches_training_features() {

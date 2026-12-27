@@ -1,0 +1,17 @@
+[package]
+name = "craftzero-engine"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftzero-core = { workspace = true }
+craftzero-search = { workspace = true }
+craftzero-nn = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+craftzero-data = { workspace = true, features = ["embedded"] }

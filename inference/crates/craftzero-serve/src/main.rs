@@ -1,6 +1,6 @@
 mod logger;
 mod overlay;
-mod protocol;
+use craftzero_engine::protocol;
 mod server;
 
 use std::net::SocketAddr;
@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use craftzero_core::{RULES_VERSION, RaphaelCatalog, SolverDiskCache};
+use craftzero_core::{RULES_VERSION, SolverDiskCache};
+use craftzero_data::RaphaelCatalog;
 use craftzero_nn::{NeuralBackend, SafetensorsMlp};
 use craftzero_search::InferenceEngine;
 

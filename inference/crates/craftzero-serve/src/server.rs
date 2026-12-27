@@ -11,10 +11,9 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Local;
-use craftzero_core::{
-    CrafterStats, RULES_VERSION, RaphaelCatalog, apply_action_outcome, build_context,
-    next_condition_dist,
-};
+use craftzero_core::{CrafterStats, apply_action_outcome, next_condition_dist};
+use craftzero_data::{RaphaelCatalog, RecipeLookupQuery, build_context, lookup_recipes};
+use craftzero_engine::{advise, response};
 use craftzero_nn::NeuralBackend;
 use craftzero_search::InferenceEngine;
 use serde_json::{Value, json};
@@ -22,9 +21,7 @@ use serde_json::{Value, json};
 use crate::logger::JsonlLogger;
 use crate::overlay;
 use crate::protocol::{
-    AdviseRequest, AdviseResponse, CandidateInfoResp, HeadValuesResp, HealthModelInfo,
-    HealthResponse, HealthServerInfo, RecipeLookupItem, RecipeLookupQuery, RecipeLookupResponse,
-    ServeMetaResp, is_preview_source, resolve_observed_action, round_probs_map,
+    AdviseRequest, HealthModelInfo, HealthResponse, HealthServerInfo, round_probs_map,
 };
 
 #[cfg(test)]
@@ -80,97 +77,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/overlay/app.js", get(overlay::app_handler))
         .layer(middleware::from_fn(cors_middleware))
         .with_state(state)
-}
-
-pub(crate) fn lookup_recipes(
-    catalog: &RaphaelCatalog,
-    q: &RecipeLookupQuery,
-) -> Result<RecipeLookupResponse, String> {
-    if q.recipe_id.is_none()
-        && q.item_id.is_none()
-        && q.job_id.is_none()
-        && q.durability.is_none()
-        && q.progress.is_none()
-        && q.quality.is_none()
-    {
-        return Err("at least one lookup filter is required".to_string());
-    }
-
-    let level = q.level.unwrap_or(100);
-    let limit = q.limit.unwrap_or(20).clamp(1, 100);
-    let norm_job = q
-        .job_id
-        .map(|j| if (8..=15).contains(&j) { j - 8 } else { j });
-
-    let mut matches = Vec::new();
-    let mut push_if_match = |entry: &craftzero_core::CatalogRecipe| {
-        if let Some(iid) = q.item_id
-            && entry.item_id != iid
-        {
-            return;
-        }
-        if let Some(jid) = norm_job
-            && entry.job_id != jid
-        {
-            return;
-        }
-        let Some(spec) = catalog.to_recipe_spec(entry.recipe_id, level) else {
-            return;
-        };
-        if let Some(dur) = q.durability
-            && spec.durability != dur
-        {
-            return;
-        }
-        if let Some(prog) = q.progress
-            && spec.progress != prog
-        {
-            return;
-        }
-        if let Some(qual) = q.quality
-            && spec.quality != qual
-        {
-            return;
-        }
-        matches.push(RecipeLookupItem {
-            recipe_id: entry.recipe_id,
-            job_id: entry.job_id,
-            class_job_id: entry.job_id + 8,
-            item_id: entry.item_id,
-            is_expert: entry.is_expert,
-            is_cosmic: entry.is_cosmic,
-            job_level: spec.job_level,
-            rlvl: spec.rlvl,
-            conditions_flag: spec.conditions_flag,
-            durability: spec.durability,
-            progress: spec.progress,
-            quality: spec.quality,
-            progress_divider: spec.progress_divider,
-            progress_modifier: spec.progress_modifier,
-            quality_divider: spec.quality_divider,
-            quality_modifier: spec.quality_modifier,
-            stellar_steady_hand_charges: entry.stellar_steady_hand_charges,
-        });
-    };
-
-    if let Some(rid) = q.recipe_id {
-        if let Some(entry) = catalog.recipes.get(&rid) {
-            push_if_match(entry);
-        }
-    } else {
-        for entry in catalog.recipes.values() {
-            push_if_match(entry);
-        }
-    }
-
-    matches.sort_unstable_by(|a, b| {
-        b.rlvl
-            .cmp(&a.rlvl)
-            .then_with(|| b.recipe_id.cmp(&a.recipe_id))
-    });
-    let total = matches.len();
-    matches.truncate(limit);
-    Ok(RecipeLookupResponse { matches, total })
 }
 
 async fn recipe_lookup_handler(
@@ -261,8 +167,6 @@ async fn advise_handler(
         req.target_quality,
     );
     let sim_state = req.state.to_sim_state();
-    let is_preview = is_preview_source(req.state_source.as_deref());
-    let obs_act = resolve_observed_action(req.observed_action.as_ref());
     let req_for_log: Option<Value> = state
         .logger
         .enabled()
@@ -275,28 +179,8 @@ async fn advise_handler(
 
     let state_clone = Arc::clone(&state);
     let ctx_clone = ctx.clone();
-    let craft_id = req.craft_id.clone();
-    let state_source = req.state_source.clone();
-    let sims_opt = req.sims;
-
-    let res = tokio::task::spawn_blocking(move || {
-        let mut engine = state_clone.engine.lock().unwrap_or_else(|err| {
-            let mut engine = err.into_inner();
-            engine.reset();
-            state_clone.engine.clear_poison();
-            engine
-        });
-        engine.advise(
-            &ctx_clone,
-            sim_state,
-            craft_id,
-            obs_act,
-            state_source.as_deref(),
-            is_preview,
-            sims_opt,
-        )
-    })
-    .await;
+    let res =
+        tokio::task::spawn_blocking(move || advise(&state_clone.engine, &ctx_clone, &req)).await;
 
     let out = match res {
         Ok(Ok(v)) => v,
@@ -328,55 +212,13 @@ async fn advise_handler(
     };
 
     let model_info = state.backend.model_info();
-    let resp = AdviseResponse {
-        action: out.action.map(|a| a as u8),
-        terminal: out.terminal,
-        elapsed_ms: out.elapsed_ms,
-        can_finish: out.can_finish,
-        sims: out.sims,
-        sims_executed: out.sims_executed,
-        value_mode: out.value_mode.to_string(),
-        heads: out.heads.map(|h| HeadValuesResp {
-            value: h.value,
-            p_success: h.p_success,
-            rem_steps: h.rem_steps,
-            expected_quality_ratio: h.expected_quality_ratio,
-            can_finish: h.can_finish,
-            qub: h.qub,
-            slb: h.slb,
-            root_value: h.root_value,
-        }),
-        candidates: out
-            .candidates
-            .into_iter()
-            .map(|c| CandidateInfoResp {
-                action: c.action as u8,
-                prob: c.prob,
-                prior: c.prior,
-                q_value: c.q_value,
-                visits: c.visits,
-                is_safe: c.is_safe,
-            })
-            .collect(),
-        meta: Some(ServeMetaResp {
-            model_name: model_info.model_name.clone(),
-            encoder: model_info.encoder.clone(),
-            num_actions: model_info.num_actions,
-            rules_version: RULES_VERSION.to_string(),
-            decision_source: out.decision_source.to_string(),
-            recipe_id: match_info.recipe_id,
-            rlvl: match_info.rlvl,
-            match_source: match_info.source.to_string(),
-            cosmic: match_info.cosmic,
-            base_progress: ctx.base_progress,
-            base_quality: ctx.base_quality,
-            target_quality: ctx.target_quality,
-            condition_source: ctx.recipe.condition_source.clone(),
-            cache_hit: out.cache_hit,
-            prepare_ms: (out.prepare_ms * 1000.0).round() / 1000.0,
-            miracle_available_effective: sim_state.material_miracle_available,
-        }),
-    };
+    let resp = response(
+        &ctx,
+        &match_info,
+        &out,
+        model_info,
+        sim_state.material_miracle_available,
+    );
 
     if state.logger.enabled() {
         let next_probs = out.action.and_then(|act| {
@@ -393,11 +235,8 @@ async fn advise_handler(
             );
             Some(round_probs_map(&dist))
         });
-        let base_probs: Vec<(craftzero_core::Condition, f64)> = ctx
-            .active_conditions
-            .iter()
-            .map(|&(c, p)| (c, p))
-            .collect();
+        let base_probs: Vec<(craftzero_core::Condition, f64)> =
+            ctx.active_conditions.iter().map(|&(c, p)| (c, p)).collect();
         let oracle_json = out.oracle_metrics.map(|(cf, qub, slb, fub)| {
             json!({
                 "can_finish": cf,

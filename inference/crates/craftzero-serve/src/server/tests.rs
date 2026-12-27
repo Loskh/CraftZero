@@ -1,6 +1,6 @@
 use super::*;
 use crate::protocol::{ObservedActionInput, resolve_observed_action};
-use craftzero_core::{Action, FEATURE_DIM, NUM_ACTIONS};
+use craftzero_core::{Action, FEATURE_DIM, NUM_ACTIONS, RULES_VERSION};
 use craftzero_nn::{BatchOutput, ModelInfo};
 use std::io::{Read, Write};
 

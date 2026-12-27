@@ -3,6 +3,9 @@ members = [
     "crates/raphael-sim",
     "crates/raphael-solver",
     "crates/craftzero-core",
+    "crates/craftzero-data",
+    "crates/craftzero-engine",
+    "crates/craftzero-inference",
     "crates/craftzero-nn",
     "crates/craftzero-search",
     "crates/craftzero-serve",
@@ -24,6 +27,8 @@ clippy.redundant_closure_for_method_calls = "warn"
 clippy.use_self = "warn"
 
 [workspace.dependencies]
+craftzero-data = { path = "crates/craftzero-data" }
+craftzero-engine = { path = "crates/craftzero-engine" }
 raphael-sim = { path = "crates/raphael-sim" }
 raphael-solver = { path = "crates/raphael-solver" }
 craftzero-core = { path = "crates/craftzero-core" }

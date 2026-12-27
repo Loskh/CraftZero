@@ -1,6 +1,7 @@
+use craftzero_data::RaphaelCatalog;
 use craftzero_core::{
     Action, Condition, CoreFinishSolver, CrafterStats, FinishSolver, MidstateSolver,
-    RaphaelCatalog, SimContext, SimState, SolveOptions, SolveStatus, apply_action_outcome,
+    SimContext, SimState, SolveOptions, SolveStatus, apply_action_outcome,
     chance_outcomes, is_action_legal, is_one_step_endgame_hopeless,
 };
 use raphael_sim::Effects;

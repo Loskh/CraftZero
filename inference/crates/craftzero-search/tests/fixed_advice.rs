@@ -1,5 +1,6 @@
+use craftzero_data::RaphaelCatalog;
 use craftzero_core::{
-    Action, CrafterStats, RaphaelCatalog, ScenarioOracle, SimContext, SimState,
+    Action, CrafterStats, ScenarioOracle, SimContext, SimState,
     apply_action_outcome, is_action_legal,
 };
 use craftzero_search::fixed_advice;
