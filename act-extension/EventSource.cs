@@ -11,6 +11,7 @@ namespace CraftZeroExtension
 {
     public class EventSource : EventSourceBase, IDisposable
     {
+        private readonly NativeInference _native = new NativeInference();
         private CraftEvents _eventsModule;
         private readonly List<string> _eventBind = new List<string>();
 
@@ -19,6 +20,8 @@ namespace CraftZeroExtension
         {
             Name = "CraftZeroExtension";
             InitializeEvents();
+            RegisterEventHandler("craftZeroNative", _native.Submit);
+            RegisterEventHandler("craftZeroResult", _native.Poll);
             RegisterEventHandler("getCraftZeroState", _ => _eventsModule?.GetSnapshot() ?? new JObject());
             RegisterEventHandler("getCraftZeroStats", _ => _eventsModule?.GetStatsSnapshot() ?? new JObject());
         }
@@ -55,6 +58,7 @@ namespace CraftZeroExtension
 
         public new void Dispose()
         {
+            _native.Dispose();
             _eventsModule?.Dispose();
             _eventsModule = null;
             base.Dispose();

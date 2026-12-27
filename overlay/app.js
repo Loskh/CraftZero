@@ -10,6 +10,7 @@
 
   const DEFAULT_SETTINGS = {
     serverUrl: inferDefaultServerUrl(),
+    native: false,
     sims: 512,
     useSpecialist: false,
     useStellarSteadyHand: false,
@@ -176,6 +177,7 @@
 
   const elCfgSims = document.getElementById("cfg-sims");
   const elCfgStellarCharges = document.getElementById("cfg-stellar-charges");
+  const elCfgNative = document.getElementById("cfg-native");
   const elCfgServerUrl = document.getElementById("cfg-server-url");
   const elCfgManip = document.getElementById("cfg-manipulation");
   const elCfgSplend = document.getElementById("cfg-splendorous");
@@ -410,6 +412,8 @@
 
     elCfgSims.value = settings.sims;
     elCfgStellarCharges.value = settings.defaultStellarCharges;
+    elCfgNative.checked = settings.native;
+    elCfgServerUrl.disabled = settings.native;
     elCfgServerUrl.value = settings.serverUrl;
 
     const jobName = Data.JOB_NAMES[currentJobId] || `Job ${currentJobId}`;
@@ -421,7 +425,37 @@
     return (settings.serverUrl || "http://127.0.0.1:8765").trim().replace(/\/+$/, "");
   }
 
+  async function nativeCall(operation, payload, signal) {
+    const ticket = await Bridge.call({ call: "craftZeroNative", operation, payload });
+    if (!ticket?.id) throw new Error(ticket?.__error || "需要支持本地推理的 ACT 扩展");
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+      const data = await Bridge.call({ call: "craftZeroResult", id: ticket.id });
+      if (!data || data.__error) throw new Error(data?.__error || "ACT 扩展未连接");
+      if (!data.pending) return data;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    throw new Error("本地推理超时");
+  }
+
   async function checkServerHealth() {
+    elStatusServer.title = "";
+    if (settings.native) {
+      try {
+        const data = await nativeCall("health", {});
+        if (!settings.native) return false;
+        serverOnline = data.status === "ok";
+        setBadge(elStatusServer, serverOnline ? "DLL: 在线" : "DLL: 离线", serverOnline ? "ok" : "err");
+        return serverOnline;
+      } catch (err) {
+        if (!settings.native) return false;
+        serverOnline = false;
+        elStatusServer.title = err.message;
+        setBadge(elStatusServer, "DLL: 不可用", "err");
+        return false;
+      }
+    }
     try {
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 1500);
@@ -488,6 +522,7 @@
   }
 
   function resetSession() {
+    adviseAbort?.abort();
     session = createEmptySession();
     syncQualityTierSelect(false, { low: 0, mid: 0, high: 0 });
   }
@@ -693,6 +728,7 @@
       recipe: {
         recipe_id: recipeInfo.recipe_id ?? null,
         is_expert: Boolean(recipeInfo.is_expert),
+        is_cosmic: Boolean(recipeInfo.is_cosmic),
         job_level: recipeInfo.job_level || 100,
         rlvl: recipeInfo.rlvl ?? null,
         conditions_flag: recipeInfo.conditions_flag ?? 15,
@@ -753,21 +789,27 @@
     const signal = adviseAbort.signal;
 
     try {
-      const resp = await fetch(`${getServerBaseUrl()}/advise`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal,
-      });
-      if (!resp.ok) {
-        serverOnline = resp.status < 500;
-        setBadge(elStatusServer, `服务: HTTP ${resp.status}`, "err");
-        renderError(`请求错误 ${resp.status}`);
-        return;
+      let data;
+      if (settings.native) {
+        data = await nativeCall("advise", payload, signal);
+      } else {
+        const resp = await fetch(`${getServerBaseUrl()}/advise`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal,
+        });
+        if (!resp.ok) {
+          serverOnline = resp.status < 500;
+          setBadge(elStatusServer, `服务: HTTP ${resp.status}`, "err");
+          renderError(`请求错误 ${resp.status}`);
+          return;
+        }
+        data = await resp.json();
       }
-      const data = await resp.json();
+      if (signal.aborted) return;
       serverOnline = true;
-      setBadge(elStatusServer, `服务: ${Math.round(data.elapsed_ms || 0)}ms`, "ok");
+      setBadge(elStatusServer, `${settings.native ? "DLL" : "服务"}: ${Math.round(data.elapsed_ms || 0)}ms`, "ok");
 
       if (data.terminal || data.action === null || data.action === undefined) {
         renderDone(Boolean(data.can_finish));
@@ -775,10 +817,14 @@
         renderAction(Number(data.action));
       }
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if (signal.aborted || err?.name === "AbortError") return;
       serverOnline = false;
       setBadge(elStatusServer, "服务: 离线", "err");
-      renderError("服务未连接");
+      if (settings.native) {
+        setBadge(elStatusServer, "DLL: 错误", "err");
+        elStatusServer.title = err.message;
+      }
+      renderError(settings.native ? "本地推理失败" : "服务未连接");
     }
   }
 
@@ -1041,6 +1087,10 @@
     if (!recipeId || recipeId <= 0) return null;
     try {
       const levelParam = currentLevel > 0 ? currentLevel : 100;
+      if (settings.native) {
+        const data = await nativeCall("lookup", { recipe_id: Number(recipeId), level: Number(levelParam) });
+        return data.matches?.[0] || null;
+      }
       const resp = await fetch(`${getServerBaseUrl()}/recipes/lookup?recipe_id=${recipeId}&level=${levelParam}`);
       if (!resp.ok) return null;
       const data = await resp.json();
@@ -1137,7 +1187,9 @@
         return;
       }
 
-      session.matchedRecipe = await lookupRecipeById(rid);
+      const activeSession = session;
+      activeSession.matchedRecipe = await lookupRecipeById(rid);
+      if (session !== activeSession) return;
       if (!session.matchedRecipe) {
         renderError(`未匹配配方 #${rid}`);
         return;
@@ -1178,6 +1230,7 @@
     if (d.kind === "step") {
       clearIdleHideTimer();
       if (!session.matchedRecipe) {
+        const activeSession = session;
         let fallbackRid = 0;
         const extState = await Bridge.call({ call: "getCraftZeroState" }, 1000);
         if (extState && Array.isArray(extState.recentEvents)) {
@@ -1189,11 +1242,13 @@
             }
           }
         }
+        if (session !== activeSession) return;
         if (fallbackRid > 0) {
           session.source = "extension";
           session.active = true;
           session.recipeId = fallbackRid;
-          session.matchedRecipe = await lookupRecipeById(fallbackRid);
+          activeSession.matchedRecipe = await lookupRecipeById(fallbackRid);
+          if (session !== activeSession) return;
         }
       }
       if (!session.matchedRecipe) return;
@@ -1306,6 +1361,14 @@
     elCfgStellarCharges.addEventListener("change", () => {
       settings.defaultStellarCharges = Math.min(4, Math.max(1, Number(elCfgStellarCharges.value) || 1));
       saveSettings();
+      triggerRecompute();
+    });
+    elCfgNative.addEventListener("change", () => {
+      adviseAbort?.abort();
+      settings.native = elCfgNative.checked;
+      elCfgServerUrl.disabled = settings.native;
+      saveSettings();
+      checkServerHealth();
       triggerRecompute();
     });
     elCfgServerUrl.addEventListener("change", () => {
