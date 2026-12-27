@@ -7,42 +7,47 @@
 在仓库根目录执行。Windows 产物位于 `inference/target/release/craftzero_inference.dll`，Linux 对应 `libcraftzero_inference.so`。
 
 ```powershell
-# Craftimizer
+# 宿主提供配方数据
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference
 
 # 外部配方查询（生成同名 DLL）
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features catalog
 ```
 
-### Craftimizer
+## C# 接入
 
-将 [CraftZero.cs](../inference/bindings/CraftZero.cs)、[ModelUpdates.cs](../inference/bindings/ModelUpdates.cs) 和 [CraftimizerAdapter.cs](../inference/bindings/CraftimizerAdapter.cs) 加入使用 Craftimizer.Simulator 的项目，发布时将默认 DLL 与 [模型权重](https://huggingface.co/Loskh/CraftZero/resolve/main/exit44_soup.safetensors) 放在插件程序集旁。适配器按 [Craftimizer 47241ad](https://github.com/WorkingRobot/Craftimizer/tree/47241ad87fd2bbea133ca9a0ad9ffaaf2a5692f8) 的 Simulator 接口编写。调用方管理插件生命周期与 UI。
+将 [CraftZero.cs](../inference/bindings/CraftZero.cs) 加入 x64 项目。在 Windows 上将 DLL 放在包含绑定的程序集旁，在 Linux 上将共享库目录加入 `LD_LIBRARY_PATH`。宿主负责将游戏数据转换为请求，并将已校验的本地权重路径传给引擎。
+
+以下控制台示例从第一个参数读取权重路径，使用示例盘面预演一步。完整测试见 [Smoke](../inference/bindings/Smoke/Program.cs)。
 
 ```csharp
-// 插件初始化时创建一次，卸载时调用 engine.Dispose()。
-var models = new CraftZero.ModelUpdates(Path.Combine(pluginDir, "exit44_soup.safetensors"));
-var current = models.LocalPath();
-if (!File.Exists(current)) current = await models.UpdateAsync();
-var engine = new CraftZero.Inference(current);
+using CraftZero;
 
-// 在游戏线程读取 Lumina 和当前盘面，向工作线程传递值类型快照。
-var request = CraftZero.CraftimizerAdapter.CreateRequest(
-    state, recipeData.RecipeId, recipeData.Table.RowId, isCosmic, craftId, observedAction);
-request.Sims = 512;
-var advice = await Task.Run(() => engine.Advise(request));
-var action = CraftZero.CraftimizerAdapter.ToAction(advice.Action);
+using var engine = new Inference(args[0]);
+var req = CzRequest.Create();
+req.CraftId = 42;
+req.Sims = 8;
+req.Source = 1;
+req.Stats = new CzStats { Craftsmanship = 5000, Control = 4500, MaxCp = 60, Level = 100, Manipulation = 1 };
+req.State = new CzState { Step = 1, Cp = 60, Durability = 40 };
+req.Recipe = new CzRecipe {
+    RecipeId = 999999, RecipeLevel = 744, ConditionsFlag = 995, JobLevel = 100, IsExpert = 1,
+    MaxQuality = 4000, MaxProgress = 5000, MaxDurability = 40,
+    QualityModifier = 100, ProgressModifier = 100, ProgressDivider = 180, QualityDivider = 180
+};
+var advice = engine.Advise(req);
+System.Console.WriteLine(advice.Action);
 ```
 
-- 使用等级同步后 `RecipeData.Table.RowId` 作为实际配方等级。传入本次制作唯一的 `ulong craftId` 并按步顺序调用。编辑器预演设 `request.Source = 1`。用真实上一步动作区分观察和中级加工。返回结果前检查当前制作与步数是否仍匹配。
-- `isCosmic` 来自宇宙探索任务与配方的关联。稳手为零时仍可能是宇宙探索。当前上游 Simulator 未表示稳手与奇迹之材，适配器默认关闭。宿主若支持这些技能，需额外填充配方初始次数、盘面剩余次数、持续时间与可用状态，处理动作 35 和 37。`ToAction` 遇到未映射技能或终局返回 null。
-- `CzRequest.Create()` 默认目标为满品质，未观察到动作。适配器会采用已有收藏品目标。目标 0 表示只完成进展。所有动作编号采用 [CraftZero 动作表](serve-api.md)，与 Craftimizer 枚举顺序不同。
+- 对同一次制作复用引擎和 `CraftId`，在工作线程按步顺序调用。实际制作设 `Source = 0`，预演设 `Source = 1`。宿主显示结果前应核对制作和步数，避免采用过期建议。
+- `RecipeLevel` 使用等级同步后的配方等级表行号。`IsCosmic` 取决于配方所属任务，宇宙稳手次数为零的配方也可能属于宇宙探索。配方记录初始次数，盘面记录剩余次数、增益持续时间与技能可用状态。
+- `CzRequest.Create()` 默认目标为满品质，未观察到上一步动作。可通过 `TargetQuality` 指定收藏品目标品质，设为 0 时只完成进展。`ObservedAction` 和返回的 `Action` 使用 [CraftZero 动作编号](serve-api.md)，其中 35 为宇宙稳手，37 为奇迹之材。
 
-## 在线更新与离线回退
+## 模型分发
 
-[Hugging Face 模型仓库](https://huggingface.co/Loskh/CraftZero) 公开提供权重和签名清单。客户端先访问 `https://huggingface.co/Loskh/CraftZero/resolve/main/`，请求超时、下载失败、清单验签或权重校验失败时，对相应文件改用 `https://hf-mirror.com/Loskh/CraftZero/resolve/main/`。两个源均匿名访问。模型在本地运行，更新请求不包含制作盘面。
+[Hugging Face 模型仓库](https://huggingface.co/Loskh/CraftZero) 提供权重和签名清单。通用 C# 绑定和动态库只加载本地文件。CraftimizerCN 在插件仓库中维护 Lumina 适配、在线更新、[镜像回退](https://hf-mirror.com/Loskh/CraftZero) 和本地缓存。
 
-- Craftimizer 可在后台调用 `await models.UpdateAsync()`。成功时得到模型路径。检查失败时捕获异常并继续使用已有引擎。若路径有变化，等当前制作结束、所有推理调用完成后再用新路径创建引擎。纯离线宿主只需使用 `LocalPath()` 或传入自己的本地路径。Rust DLL 和 HTTP 服务本身不会发起网络请求。
-- C# 更新器的默认缓存目录为  `%LOCALAPPDATA%\CraftZero\models`。成功检查后 12 小时内优先复用，手动检查可传入 `force: true`。文件锁避免两个进程同时写入。更新器校验签名、规则版本、编码器、ABI、文件大小和 SHA-256，拒绝降级以及同版本换包。新权重按哈希命名，先写临时文件再替换，最后才切换清单。旧权重暂不自动删除。
+宿主实现在线更新时，应验证清单签名、版本和引擎兼容性，再核对权重大小和 SHA-256。下载或校验失败时保留原模型。等当前制作结束且所有推理调用完成后，再切换到新引擎。
 
 ### 发布兼容的新权重
 
@@ -52,7 +57,7 @@ var action = CraftZero.CraftimizerAdapter.ToAction(advice.Action);
 python inference/scripts/sign_model.py /path/to/exit45_soup.safetensors --version 45 --output models/manifest.json
 ```
 
-在模型仓库同一提交中上传新权重、清单和更新后的模型卡，保留旧文件以便镜像同步期间继续下载。仅兼容现有规则与模型协议的版本可直接更新。新的协议或制作规则需先发布适配的客户端。测试可在 `inference` 目录执行 `dotnet run --project bindings/Smoke -- --updates /path/to/exit44_soup.safetensors`，使用与本地清单相符的权重即可离线模拟故障。
+在模型仓库同一提交中上传新权重、清单和更新后的模型卡，保留旧文件以便镜像同步期间继续下载。仅兼容现有规则与模型协议的版本可直接更新。新的协议或制作规则需先发布适配的客户端。
 
 ## ABI v1
 

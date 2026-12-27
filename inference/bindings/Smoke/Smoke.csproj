@@ -7,7 +7,5 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../CraftZero.cs" Link="CraftZero.cs" />
-    <Compile Include="../ModelUpdates.cs" Link="ModelUpdates.cs" />
-    <None Include="../../../models/manifest.json" Link="manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

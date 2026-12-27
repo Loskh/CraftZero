@@ -14,9 +14,10 @@ static void Invalid(Action call)
     throw new Exception("Invalid call succeeded");
 }
 
-if (args.Length == 2 && args[0] == "--updates")
+if (args.Length is < 1 or > 3 || args[0].StartsWith("--", StringComparison.Ordinal))
 {
-    await Updates.Run(args[1]);
+    Console.Error.WriteLine("Usage: Smoke <weights> [catalog [http-base-url]]");
+    Environment.ExitCode = 2;
     return;
 }
 
