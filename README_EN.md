@@ -51,6 +51,12 @@ For engineering details on the pure-Rust SIMD neural backend, workspace crate la
 
 ---
 
+## In-process inference
+
+The [model repository](https://huggingface.co/Loskh/CraftZero) publishes weights and a signed manifest. The C# updater falls back to [hf-mirror.com](https://hf-mirror.com/Loskh/CraftZero) if the primary download fails.
+
+Build `craftzero-inference` for the C ABI and C# bindings. Craftimizer can pass resolved recipe data from Lumina. Enable the `catalog` feature for ACT with an external recipe snapshot. See the [integration guide](docs/native-inference.md) and [C header](inference/include/craftzero.h).
+
 ## Inference Server & Building from Source (`inference/`)
 
 ### Running the Standalone Windows Binary

@@ -51,6 +51,12 @@ flowchart TD
 
 ---
 
+## 进程内推理（FFI）
+
+[Hugging Face 模型仓库](https://huggingface.co/Loskh/CraftZero) 提供权重和签名清单。ACT 本地模式和 C# 更新器支持主站下载失败时自动切换到 [hf-mirror.com](https://hf-mirror.com/Loskh/CraftZero)。
+
+Craftimizer 可通过 C# 适配器直接传入 Lumina 配方和当前盘面。ACT 扩展可加载外部配方表，在 Overlay 设置中启用本地推理。构建命令、数据更新和调用示例见 [动态库接入指南](docs/native-inference.md)。
+
 ## 推理服务与源码构建（`inference/`）
 
 ### Windows 独立可执行程序运行
