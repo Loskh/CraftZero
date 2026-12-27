@@ -136,59 +136,80 @@ def default_midstate_solver_lib_path() -> Path:
     return repo_root / "inference" / "target" / "release" / fname
 
 
-def _load_solver_lib() -> ctypes.CDLL:
+def _bind_solver(lib: ctypes.CDLL) -> None:
+    lib.cz_solver_create.argtypes = [ctypes.POINTER(_SolverConfigC)]
+    lib.cz_solver_create.restype = ctypes.c_void_p
+
+    lib.cz_solver_free.argtypes = [ctypes.c_void_p]
+    lib.cz_solver_free.restype = None
+
+    lib.cz_solver_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HandleStatsC)]
+    lib.cz_solver_stats.restype = ctypes.c_int32
+
+    lib.cz_solver_last_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+    lib.cz_solver_last_error.restype = ctypes.c_size_t
+
+    lib.cz_solver_can_finish.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MidstateInputC)]
+    lib.cz_solver_can_finish.restype = ctypes.c_int32
+
+    lib.cz_solver_quality_ub.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_MidstateInputC),
+        ctypes.POINTER(ctypes.c_uint16),
+    ]
+    lib.cz_solver_quality_ub.restype = ctypes.c_int32
+
+    lib.cz_solver_step_lb.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_MidstateInputC),
+        ctypes.c_uint8,
+        ctypes.POINTER(ctypes.c_uint8),
+    ]
+    lib.cz_solver_step_lb.restype = ctypes.c_int32
+
+    lib.cz_solver_solve_from.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_MidstateInputC),
+        ctypes.POINTER(_SolveOptionsC),
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_size_t,
+        ctypes.POINTER(_SolveResultC),
+    ]
+    lib.cz_solver_solve_from.restype = ctypes.c_int32
+
+    lib.finish_solver_new_v2.argtypes = [ctypes.c_uint16] * 4 + [ctypes.c_uint8] * 3
+    lib.finish_solver_new_v2.restype = ctypes.c_void_p
+    lib.finish_solver_free.argtypes = [ctypes.c_void_p]
+    lib.finish_solver_free.restype = None
+    lib.finish_solver_can_reach_v2.argtypes = (
+        [ctypes.c_void_p]
+        + [ctypes.c_uint16] * 3
+        + [ctypes.c_uint8] * 9
+        + [ctypes.c_uint32, ctypes.c_uint8]
+    )
+    lib.finish_solver_can_reach_v2.restype = ctypes.c_uint8
+
+
+def load_solver_lib(*, optional: bool = False) -> ctypes.CDLL | None:
+    """Bind both solver APIs together before publishing the shared handle."""
     global _SOLVER_LIB
     with _SOLVER_LIB_LOCK:
         if _SOLVER_LIB is not None:
             return _SOLVER_LIB
-        dll_path = default_midstate_solver_lib_path()
-        if not dll_path.exists():
-            raise FileNotFoundError(
-                f"craftzero_solver library not found at {dll_path}; "
-                "build with `cargo build --release --manifest-path inference/Cargo.toml -p craftzero-ffi`"
-            )
-        lib = ctypes.CDLL(str(dll_path))
-
-        lib.cz_solver_create.argtypes = [ctypes.POINTER(_SolverConfigC)]
-        lib.cz_solver_create.restype = ctypes.c_void_p
-
-        lib.cz_solver_free.argtypes = [ctypes.c_void_p]
-        lib.cz_solver_free.restype = None
-
-        lib.cz_solver_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HandleStatsC)]
-        lib.cz_solver_stats.restype = ctypes.c_int32
-
-        lib.cz_solver_last_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
-        lib.cz_solver_last_error.restype = ctypes.c_size_t
-
-        lib.cz_solver_can_finish.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MidstateInputC)]
-        lib.cz_solver_can_finish.restype = ctypes.c_int32
-
-        lib.cz_solver_quality_ub.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(_MidstateInputC),
-            ctypes.POINTER(ctypes.c_uint16),
-        ]
-        lib.cz_solver_quality_ub.restype = ctypes.c_int32
-
-        lib.cz_solver_step_lb.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(_MidstateInputC),
-            ctypes.c_uint8,
-            ctypes.POINTER(ctypes.c_uint8),
-        ]
-        lib.cz_solver_step_lb.restype = ctypes.c_int32
-
-        lib.cz_solver_solve_from.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(_MidstateInputC),
-            ctypes.POINTER(_SolveOptionsC),
-            ctypes.POINTER(ctypes.c_uint8),
-            ctypes.c_size_t,
-            ctypes.POINTER(_SolveResultC),
-        ]
-        lib.cz_solver_solve_from.restype = ctypes.c_int32
-
+        path = default_midstate_solver_lib_path()
+        build = "cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-ffi"
+        if not path.is_file():
+            if optional and not os.environ.get("CRAFTZERO_SOLVER_LIB_PATH"):
+                return None
+            raise FileNotFoundError(f"Missing craftzero_solver at {path}. Build with `{build}`.")
+        try:
+            lib = ctypes.CDLL(str(path))
+            _bind_solver(lib)
+        except (AttributeError, OSError) as exc:
+            raise ValueError(
+                f"Incompatible craftzero_solver at {path} ({exc}). Rebuild with `{build}` "
+                "and check CRAFTZERO_SOLVER_LIB_PATH."
+            ) from exc
         _SOLVER_LIB = lib
         return lib
 
@@ -454,7 +475,7 @@ class MidstateSolverHandle:
                 f"(is_expert={ctx.recipe.is_expert}, conditions_flag={ctx.recipe.conditions_flag})"
             )
 
-        lib = _load_solver_lib()
+        lib = load_solver_lib()
         allow_trained_eye = (
             (not ctx.recipe.is_expert) and (ctx.stats.level - ctx.recipe.job_level) >= 10
         )

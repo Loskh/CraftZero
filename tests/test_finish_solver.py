@@ -147,3 +147,40 @@ def test_specialist_finish_respects_delineations_and_zero_step_actions(make_solv
     spent = replace(last, heart_and_soul_used=True)
     assert not solver.can_finish(spent)
     assert solver.can_finish(replace(spent, heart_and_soul_active=True))
+
+
+def test_finish_uses_same_library_as_midstate(monkeypatch):
+    from craftzero.raphael import midstate_solver as native
+
+    path = native.default_midstate_solver_lib_path()
+    monkeypatch.setenv("CRAFTZERO_SOLVER_LIB_PATH", str(path))
+    monkeypatch.setattr(native, "_SOLVER_LIB", None)
+    solver = FinishSolver(_expert())
+    assert solver._rust_ptr and solver._rust_lib is native.load_solver_lib()
+
+
+@pytest.mark.parametrize("missing", ["finish_solver_new_v2", "finish_solver_can_reach_v2"])
+def test_collect_refuses_stale_solver_before_starting_workers(tmp_path, monkeypatch, missing):
+    from craftzero.raphael import midstate_solver as native
+    from craftzero.v4 import teacher
+
+    class OutdatedSolver:
+        def __getattr__(self, name):
+            if name == missing:
+                raise AttributeError(name)
+            return SimpleNamespace()
+
+    path = tmp_path / "stale.dll"
+    path.touch()
+    monkeypatch.setenv("CRAFTZERO_SOLVER_LIB_PATH", str(path))
+    monkeypatch.setattr(native, "_SOLVER_LIB", None)
+    monkeypatch.setattr(native.ctypes, "CDLL", lambda name: OutdatedSolver())
+    dev = [dict(axis="unseen", grade="normal", group="g")]
+    monkeypatch.setattr(teacher, "read_cases", lambda *_: ([], dev))
+    out = tmp_path / "raw"
+    with pytest.raises(ValueError, match=missing):
+        teacher.generate(tmp_path, out, workers=2, dev=1)
+    assert not out.exists() and native._SOLVER_LIB is None
+    with pytest.raises(ValueError, match=missing):
+        FinishSolver(_expert())
+    assert FinishSolver(_expert(), use_rust=False)._rust_ptr is None

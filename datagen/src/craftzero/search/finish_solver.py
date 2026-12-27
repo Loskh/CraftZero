@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import ctypes
 import math
-import sys
 from collections.abc import Sequence
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 
@@ -68,51 +65,6 @@ _GT_18CP_OR_20DUR_ACTIONS: frozenset[Action] = _HIGH_RES_ACTIONS | frozenset(
 )
 _MAX_CP_ACTIONS: frozenset[Action] = frozenset({Action.TRAINED_EYE, Action.FINAL_APPRAISAL})
 
-_RUST_LIB: ctypes.CDLL | None = None
-_RUST_LIB_PROBED = False
-
-
-def _load_rust_lib() -> ctypes.CDLL | None:
-    global _RUST_LIB, _RUST_LIB_PROBED
-    if _RUST_LIB_PROBED:
-        return _RUST_LIB
-    _RUST_LIB_PROBED = True
-
-    unified_name = (
-        "craftzero_solver.dll"
-        if sys.platform == "win32"
-        else ("libcraftzero_solver.dylib" if sys.platform == "darwin" else "libcraftzero_solver.so")
-    )
-
-    bundle_dir = getattr(sys, "_MEIPASS", None)
-    if getattr(sys, "frozen", False) and bundle_dir:
-        dll_path = Path(bundle_dir) / unified_name
-    else:
-        from craftzero.paths import find_repo_root
-
-        repo_root = find_repo_root(Path(__file__).resolve())
-        dll_path = repo_root / "inference" / "target" / "release" / unified_name
-    if not dll_path.exists():
-        return None
-    try:
-        lib = ctypes.CDLL(str(dll_path))
-        lib.finish_solver_new_v2.argtypes = [ctypes.c_uint16] * 4 + [ctypes.c_uint8] * 3
-        lib.finish_solver_new_v2.restype = ctypes.c_void_p
-        lib.finish_solver_free.argtypes = [ctypes.c_void_p]
-        lib.finish_solver_free.restype = None
-        lib.finish_solver_can_reach_v2.argtypes = (
-            [ctypes.c_void_p]
-            + [ctypes.c_uint16] * 3
-            + [ctypes.c_uint8] * 9
-            + [ctypes.c_uint32, ctypes.c_uint8]
-        )
-        lib.finish_solver_can_reach_v2.restype = ctypes.c_uint8
-        _RUST_LIB = lib
-    except Exception:
-        _RUST_LIB = None
-    return _RUST_LIB
-
-
 class FinishSolver:
     """Lazy-memoized worst-case (Normal condition) progress-completion feasibility solver."""
 
@@ -124,7 +76,10 @@ class FinishSolver:
         self._can_finish_memo: dict[tuple[FinishKey, int, int, int, bool], bool] = {}
         self._safe_mask_cache: dict[tuple, tuple[np.ndarray, bool]] = {}
 
-        self._rust_lib = _load_rust_lib() if use_rust else None
+        # The midstate solver also uses FinishSolver for Final Appraisal states.
+        from craftzero.raphael.midstate_solver import load_solver_lib
+
+        self._rust_lib = load_solver_lib(optional=True) if use_rust else None
         self._rust_ptr: int | None = None
         if self._rust_lib is not None and ctx.recipe.progress <= 65535:
             self._rust_ptr = int(

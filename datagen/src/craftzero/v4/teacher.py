@@ -14,6 +14,7 @@ import torch
 
 from craftzero.model.network import NetworkConfig
 from craftzero.pipeline.artifacts import digest, load, save, sha, training_model, version
+from craftzero.raphael.midstate_solver import load_solver_lib
 from craftzero.search.heuristic import O1RaphaelEvaluator
 from craftzero.search.low_gear import NeuralRaphaelEvaluator
 from craftzero.search.mpc import MidstateContinuationOracle, MPCConfig
@@ -312,6 +313,8 @@ def generate(
     val = list(selected.values())
     if dev > len(val):
         raise ValueError("Too few independent development groups")
+    # Validate the native midstate and finish APIs before writing shards or spawning workers.
+    solver = load_solver_lib()
     model_sha = sha(model) if model else None
     device = (
         ("cuda" if torch.cuda.is_available() else "cpu")
@@ -323,6 +326,7 @@ def generate(
         infer_device=device if model else None,
         version=version(),
         scenarios=sha(folder / "manifest.json"),
+        solver_sha=sha(solver._name),
         model=str(model) if model else None,
         model_sha=model_sha,
         budget=budget,
