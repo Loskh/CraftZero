@@ -1,6 +1,5 @@
 mod logger;
-mod overlay;
-mod protocol;
+use craftzero_engine::protocol;
 mod server;
 
 use std::net::SocketAddr;
@@ -9,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use craftzero_core::{RULES_VERSION, RaphaelCatalog, SolverDiskCache};
+use craftzero_core::{RULES_VERSION, SolverDiskCache};
+use craftzero_data::RaphaelCatalog;
 use craftzero_nn::{NeuralBackend, SafetensorsMlp};
 use craftzero_search::InferenceEngine;
 
@@ -63,10 +63,6 @@ struct Args {
     /// Disable JSONL logging completely
     #[arg(long)]
     no_log: bool,
-
-    /// Optional directory override for ACT overlay static files (defaults to embedded assets)
-    #[arg(long)]
-    overlay_dir: Option<PathBuf>,
 }
 
 fn exe_dir() -> Option<PathBuf> {
@@ -175,11 +171,6 @@ async fn main() -> Result<()> {
         cache_dir: cache_dir_str.clone(),
     };
 
-    let overlay_dir = overlay::resolve_overlay_dir(args.overlay_dir);
-    let overlay_source = overlay_dir
-        .as_ref()
-        .map_or_else(|| "embedded".to_string(), |d| format!("dir:{}", d.display()));
-
     let state = Arc::new(AppState {
         engine: Mutex::new(engine),
         backend,
@@ -187,14 +178,13 @@ async fn main() -> Result<()> {
         logger,
         health_model,
         health_server,
-        overlay_dir,
     });
 
     let addr: SocketAddr = format!("{}:{}", args.host, args.port)
         .parse()
         .context("invalid listen host:port")?;
     println!(
-        "CraftZero Inference Server v1 listening on http://{addr}\n  model:   {} ({}, sha256={:.12}...)\n  catalog: {} ({catalog_recipes} recipes)\n  overlay: http://{addr}/overlay/ ({overlay_source})\n  cache:   {}\n  sims:    {} (oracle threads: {})",
+        "CraftZero Inference Server v1 listening on http://{addr}\n  model:   {} ({}, sha256={:.12}...)\n  catalog: {} ({catalog_recipes} recipes)\n  cache:   {}\n  sims:    {} (oracle threads: {})",
         mi.model_name,
         mi.backend,
         mi.sha256,

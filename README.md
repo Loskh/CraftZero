@@ -51,6 +51,12 @@ flowchart TD
 
 ---
 
+## 进程内推理（FFI）
+
+[Hugging Face 模型仓库](https://huggingface.co/Loskh/CraftZero) 提供权重和签名清单。宿主负责下载和校验权重，将本地文件路径传给推理引擎。
+
+通过 [C 接口](inference/include/craftzero.h) 或 [C# 绑定](inference/bindings/CraftZero.cs) 直接传入配方、角色属性和当前盘面。需要外部配方查询时可启用 `catalog` 特性。构建命令、数据更新和调用示例见 [动态库接入指南](docs/native-inference.md)。
+
 ## 推理服务与源码构建（`inference/`）
 
 ### Windows 独立可执行程序运行

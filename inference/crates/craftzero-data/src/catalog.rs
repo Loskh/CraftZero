@@ -1,15 +1,19 @@
 use std::collections::HashMap;
+#[cfg(feature = "embedded")]
 use std::io::Read;
 use std::path::Path;
+#[cfg(feature = "embedded")]
 use std::sync::OnceLock;
 
+#[cfg(feature = "embedded")]
 use flate2::read::GzDecoder;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
-use crate::recipe::RecipeSpec;
+use craftzero_core::recipe::RecipeSpec;
 
-const EMBEDDED_CATALOG_GZ: &[u8] = include_bytes!("../assets/raphael_catalog.json.gz");
+#[cfg(feature = "embedded")]
+const EMBEDDED_CATALOG_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/catalog.gz"));
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CatalogRlvl {
@@ -99,6 +103,7 @@ pub struct RaphaelCatalog {
 }
 
 impl RaphaelCatalog {
+    #[cfg(feature = "embedded")]
     pub fn load_embedded() -> Result<Self, String> {
         let mut dec = GzDecoder::new(EMBEDDED_CATALOG_GZ);
         let mut raw = String::with_capacity(4 * 1024 * 1024);
@@ -116,7 +121,8 @@ impl RaphaelCatalog {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: RawCatalog =
             serde_json::from_str(raw).map_err(|e| format!("Invalid catalog JSON: {e}"))?;
-        let mut recipes = FxHashMap::with_capacity_and_hasher(parsed.recipes.len(), Default::default());
+        let mut recipes =
+            FxHashMap::with_capacity_and_hasher(parsed.recipes.len(), Default::default());
         let mut recipe_ids_sorted = Vec::with_capacity(parsed.recipes.len());
         for entry in parsed.recipes {
             recipe_ids_sorted.push(entry.recipe_id);
@@ -135,6 +141,7 @@ impl RaphaelCatalog {
         Ok(cat)
     }
 
+    #[cfg(feature = "embedded")]
     #[must_use]
     pub fn global_embedded() -> &'static Self {
         static CAT: OnceLock<RaphaelCatalog> = OnceLock::new();
@@ -187,7 +194,11 @@ impl RaphaelCatalog {
         let progress = ((rec_rlvl.max_progress * entry.progress_factor) / 100).max(1);
         let quality = ((rec_rlvl.max_quality * entry.quality_factor) / 100).max(0);
         let durability = ((max_dur * entry.durability_factor) / 100).max(10);
-        let probs = crate::recipe::default_condition_probs(rec_rlvl.conditions_flag, entry.is_expert, 100);
+        let probs = craftzero_core::recipe::default_condition_probs(
+            rec_rlvl.conditions_flag,
+            entry.is_expert,
+            100,
+        );
         Some(RecipeSpec {
             name: format!("raphael_{recipe_id}"),
             rlvl: rlvl_idx as i32,

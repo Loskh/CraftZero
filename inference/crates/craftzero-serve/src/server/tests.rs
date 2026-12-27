@@ -1,6 +1,6 @@
 use super::*;
 use crate::protocol::{ObservedActionInput, resolve_observed_action};
-use craftzero_core::{Action, FEATURE_DIM, NUM_ACTIONS};
+use craftzero_core::{Action, FEATURE_DIM, NUM_ACTIONS, RULES_VERSION};
 use craftzero_nn::{BatchOutput, ModelInfo};
 use std::io::{Read, Write};
 
@@ -70,7 +70,6 @@ fn app_state() -> Arc<AppState> {
         },
         catalog: Arc::new(catalog),
         logger: JsonlLogger::new(None),
-        overlay_dir: None,
     })
 }
 
@@ -325,7 +324,7 @@ fn recipe_lookup_normalizes_job_id_and_validates_filters() {
 }
 
 #[tokio::test]
-async fn http_endpoints_overlay_cors_lookup_and_numeric_actions() {
+async fn http_endpoints_cors_lookup_and_numeric_actions() {
     let state = app_state();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -337,45 +336,6 @@ async fn http_endpoints_overlay_cors_lookup_and_numeric_actions() {
     let (st, head, _) = send_http(addr, "OPTIONS", "/advise", None).await;
     assert_eq!(st, 204);
     assert!(head.contains("access-control-allow-origin: *"));
-
-    // /overlay without trailing slash redirects to /overlay/ (preserving query string).
-    let (st, head, _) = send_http(addr, "GET", "/overlay", None).await;
-    assert_eq!(st, 307);
-    assert!(head.contains("location: /overlay/"), "head={head}");
-    let (st, head, _) = send_http(
-        addr,
-        "GET",
-        "/overlay?OVERLAY_WS=ws://127.0.0.1:10501/ws",
-        None,
-    )
-    .await;
-    assert_eq!(st, 307);
-    assert!(
-        head.contains("location: /overlay/?overlay_ws=ws://127.0.0.1:10501/ws"),
-        "head={head}"
-    );
-
-    // Overlay assets return 200 with expected content types.
-    for (path, expected_ct) in [
-        ("/overlay/", "text/html"),
-        ("/overlay/index.html", "text/html"),
-        ("/overlay/style.css", "text/css"),
-        ("/overlay/actions.js", "application/javascript"),
-        ("/overlay/overlay_bridge.js", "application/javascript"),
-        ("/overlay/app.js", "application/javascript"),
-    ] {
-        let (st, head, body) = send_http(addr, "GET", path, None).await;
-        assert_eq!(st, 200, "path={path}");
-        assert!(head.contains(expected_ct), "path={path} head={head}");
-        assert!(head.contains("access-control-allow-origin: *"));
-        assert!(!body.is_empty(), "path={path}");
-        if path == "/overlay/" || path == "/overlay/index.html" {
-            assert!(
-                body.contains("opt-quality-tier"),
-                "missing tier select in {path}"
-            );
-        }
-    }
 
     // /recipes/lookup rejects empty filter and matches valid query.
     let (st, _, _) = send_http(addr, "GET", "/recipes/lookup", None).await;

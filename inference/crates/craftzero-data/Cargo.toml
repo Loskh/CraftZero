@@ -1,0 +1,23 @@
+[package]
+name = "craftzero-data"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftzero-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rustc-hash = { workspace = true }
+
+[features]
+embedded = ["dep:flate2"]
+
+[dependencies.flate2]
+workspace = true
+optional = true
+
+[build-dependencies]
+flate2 = { workspace = true, optional = true }

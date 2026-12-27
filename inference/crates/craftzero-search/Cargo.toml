@@ -13,3 +13,6 @@ lru = { workspace = true }
 rand = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+craftzero-data = { workspace = true, features = ["embedded"] }

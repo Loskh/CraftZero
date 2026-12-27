@@ -51,6 +51,12 @@ For engineering details on the pure-Rust SIMD neural backend, workspace crate la
 
 ---
 
+## In-process inference
+
+The [model repository](https://huggingface.co/Loskh/CraftZero) publishes weights and a signed manifest. The host application downloads and verifies the weights, then passes the local file path to the engine.
+
+Build `craftzero-inference` and pass the recipe, crafter stats and current state through the [C API](inference/include/craftzero.h) or [C# bindings](inference/bindings/CraftZero.cs). Enable the `catalog` feature to query an external recipe snapshot. See the [integration guide](docs/native-inference.md).
+
 ## Inference Server & Building from Source (`inference/`)
 
 ### Running the Standalone Windows Binary

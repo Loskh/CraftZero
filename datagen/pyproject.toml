@@ -12,6 +12,9 @@ dependencies = [
     "uvicorn",
 ]
 
+[project.scripts]
+craftzero-data-gen = "craftzero.catalog_gen:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

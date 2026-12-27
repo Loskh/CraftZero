@@ -6,13 +6,16 @@ CraftZero splits data generation, training, and user-facing inference into three
 
 ```text
 CraftZero/
-├── inference/          # Rust workspace (8 crates) — v1 standalone release
+├── inference/          # Rust workspace (11 crates) — v1 standalone release
 │   ├── crates/
 │   │   ├── raphael-sim/        # FFXIV crafting simulator core (Raphael)
 │   │   ├── raphael-solver/     # Finish/QualityUB/StepLB solvers + CZSC0003 cache I/O
-│   │   ├── craftzero-core/     # Rules 7.x, catalog, encoder C (131-dim), oracle, disk cache
+│   │   ├── craftzero-core/     # Rules 7.x, encoder C (131-dim), oracle, disk cache
 │   │   ├── craftzero-nn/       # NeuralBackend trait + pure-Rust SIMD SafetensorsMlp (gemm)
 │   │   ├── craftzero-search/   # Gumbel SH MCTS, handoff controller, session & LRU caches
+│   │   ├── craftzero-data/     # Optional snapshot loader, recipe matching and lookup
+│   │   ├── craftzero-engine/   # Shared request protocol and advice execution
+│   │   ├── craftzero-inference/ # C ABI for direct input, optional external catalog
 │   │   ├── craftzero-serve/    # Axum HTTP server (/health, /advise), JSONL logger, CLI
 │   │   ├── craftzero-bench/    # Paired evaluation of frozen and generated panels
 │   │   └── craftzero-ffi/      # cdylib (`craftzero_solver`) for Python interop
@@ -31,6 +34,7 @@ The [training guide](training-en.md) covers the public CLI, the weight-free Raph
 ## Inference Pipeline
 
 1. **Recipe & Stats Resolution**:
+   - The [native API](native-inference.md) accepts resolved recipe values including the level row and cosmic flag. Its default build has no catalog dependency.
    - `craftzero-serve` embeds the gzipped FFXIV recipe catalog (`106.8 KB`, 13,892 recipes) inside the executable.
    - Override precedence: `--catalog <path>` → `<exe_dir>/raphael_catalog.json` → embedded gzip.
    - Model weights resolution: `--model <path>` → `<exe_dir>/exit44_soup.safetensors` → `./exit44_soup.safetensors` → `./runs/v4/exit44_soup/exit44_soup.safetensors`.

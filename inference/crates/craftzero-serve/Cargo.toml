@@ -7,6 +7,8 @@ edition = "2024"
 workspace = true
 
 [dependencies]
+craftzero-data = { workspace = true, features = ["embedded"] }
+craftzero-engine = { workspace = true }
 craftzero-core = { workspace = true }
 craftzero-nn = { workspace = true }
 craftzero-search = { workspace = true }
@@ -14,6 +16,5 @@ axum = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 chrono = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

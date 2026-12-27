@@ -12,6 +12,7 @@ raphael-solver = { workspace = true }
 rayon = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-flate2 = { workspace = true }
 sha2 = { workspace = true }
+
+[dev-dependencies]
+craftzero-data = { workspace = true, features = ["embedded"] }

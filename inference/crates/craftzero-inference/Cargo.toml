@@ -1,0 +1,21 @@
+[package]
+name = "craftzero-inference"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftzero-core = { workspace = true }
+craftzero-search = { workspace = true }
+craftzero-engine = { workspace = true }
+craftzero-nn = { workspace = true }
+serde_json = { workspace = true }
+craftzero-data = { workspace = true, optional = true }
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+catalog = ["dep:craftzero-data"]
