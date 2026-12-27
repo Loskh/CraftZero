@@ -1,43 +1,31 @@
-"""Generate matched V4.1+ self-play trajectories with canonical Gumbel-Max DAG MCTS."""
+"""Generate Raphael-assisted trajectories for cold start, distillation, and ExIt."""
 
 from __future__ import annotations
 
-import argparse
 import gzip
-import hashlib
 import json
 import multiprocessing as mp
-import os
-import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 import torch
 
-from craftzero.model.network import CraftResNetMLP, NetworkConfig
+from craftzero.model.network import NetworkConfig
+from craftzero.pipeline.artifacts import digest, load, save, sha, training_model, version
+from craftzero.search.heuristic import O1RaphaelEvaluator
 from craftzero.search.low_gear import NeuralRaphaelEvaluator
 from craftzero.search.mpc import MidstateContinuationOracle, MPCConfig
 from craftzero.serve import search_advice
-from craftzero.sim.conditions import VERSION
 from craftzero.sim.constants import Action
 from craftzero.sim.rules import is_action_legal, legal_action_mask
 from craftzero.sim.state import SimState
-from craftzero.v4.arena import draw, network
-from craftzero.v4.decision import finish
-from craftzero.v4.encoding import ACTIONS, SCHEMA
+from craftzero.v4.arena import draw
+from craftzero.v4.decision import fixed_advice
+from craftzero.v4.handoff import StrictHandoffController
 from craftzero.v4.inference_server import InferenceBatchServer, RemoteNeuralRaphaelEvaluator
-from craftzero.v4.materials import tables
-from craftzero.v4.panels import ROOT, SEED, group, mechanism
-from craftzero.v4.sampling import (
-    adaptive_generation_indices,
-    environment,
-    generation_indices,
-    scenario,
-    variant,
-)
+from craftzero.v4.sampling import context, read_cases, verify_case
 from craftzero.v4.verify import evidence, goal, robust
 
 MM = Action.MATERIAL_MIRACLE
@@ -128,7 +116,9 @@ def rollout(
     rng = np.random.default_rng(seed)
     stream = rng.random((c.max_steps + 12, 2))
     cf_rng = np.random.default_rng(seed + 7919)
-    cf_open = bool(explore and explore.cf_opening_prob > 0 and cf_rng.random() < explore.cf_opening_prob)
+    cf_open = bool(
+        explore and explore.cf_opening_prob > 0 and cf_rng.random() < explore.cf_opening_prob
+    )
     cf_defer_tp = bool(
         explore and explore.cf_defer_tp_prob > 0 and cf_rng.random() < explore.cf_defer_tp_prob
     )
@@ -136,6 +126,7 @@ def rollout(
     route = list(proof["actions"]) if proof["guarantee"] else []
     if route and not robust(s, c, route):
         raise ValueError("invalid certificate")
+    handoff = StrictHandoffController(c, oracle, ev)
     for u, v in stream:
         if s.is_terminal(c) or s.step >= c.max_steps:
             break
@@ -144,16 +135,12 @@ def rollout(
         pi = np.zeros(len(mask))
         sims = 0
         value = None
-        a = None
-        if route:
+        a, origin = fixed_advice(s, c, oracle)
+        if a is not None:
+            route.clear()
+        elif route:
             a = Action(route.pop(0))
             origin = "certificate"
-        elif s.quality < c.target_quality and mask[Action.TRAINED_EYE]:
-            a = Action.TRAINED_EYE
-            origin = "eye"
-        elif s.quality >= c.target_quality:
-            a = finish(s, c, oracle)
-            origin = "finish"
         elif mask[MM] and timing in ("early", "late") and s.step >= (2 if timing == "early" else 9):
             a = MM
             origin = "forced"
@@ -161,12 +148,12 @@ def rollout(
             a = _sample_cf_opening(mask, cf_rng)
             origin = "cf_opening"
         if a is None:
+            a = handoff.advise(s)
+            origin = "mpc"
+        if a is None:
             origin = "search"
-            double = proof["difficulty"] == "near" or (
-                s.step > 0
-                and abs(metrics.quality_ub - c.target_quality) < c.base_quality
-                and 0 < s.durability <= 15
-            )
+            if isinstance(ev, O1RaphaelEvaluator):
+                ev._next_eval_is_root = True
             obs = replace(s, material_miracle_available=False) if timing in ("early", "late") else s
             deferred_tp = False
             if (
@@ -186,7 +173,7 @@ def rollout(
                 c,
                 oracle,
                 ev,
-                budget * (2 if double else 1),
+                budget,
                 rng,
                 temperature=temp,
                 add_noise=add_noise,
@@ -237,189 +224,156 @@ def rollout(
     )
 
 
+@lru_cache(maxsize=1)
+def _model(path, fingerprint):
+    if sha(path) != fingerprint:
+        raise ValueError("Teacher checkpoint changed")
+    return training_model(path).eval()
+
+
 def worker(job):
-    path, index, cfg = job
+    path, x, cfg, first = job
     torch.set_num_threads(1)
-    seed = cfg["seed"]
-    case = scenario(index, seed)
-    model = None if _REMOTE_STATE is not None else network(Path(cfg["path"]))
-    explore = ExplorationConfig.from_cfg(cfg)
-    data = dict(
-        case=asdict(case),
-        group=group(case.rid),
-        mechanism=mechanism(case.rid),
-        index=index,
-        episodes=[],
-    )
-    base, _ = case.contexts()
-    t0 = time.perf_counter()
+    verify_case(x)
+    c = context(x)
     with MidstateContinuationOracle(MPCConfig(threads=1, use_adversarial=False)) as oracle:
-        oracle.prepare_scenario(base)
-        data["prepare"] = time.perf_counter() - t0
-
-        @lru_cache(maxsize=64)
-        def certificate(ctx):
-            return evidence(ctx, oracle, ms=cfg["solve_ms"])
-
-        for j in range(cfg["games"]):
-            c, band, timing, trial = variant(case, index, j, seed)
-            arms = (
-                [("both", band)]
-                if band not in ("white", "scarce", "rich")
-                else [("mix", band), ("control", "base")]
+        oracle.prepare_scenario(c)
+        if not cfg["model"]:
+            ev = O1RaphaelEvaluator(oracle)
+        elif _REMOTE_STATE is not None:
+            ev = RemoteNeuralRaphaelEvaluator(
+                _REMOTE_STATE["model_config"],
+                oracle,
+                _REMOTE_STATE["worker_id"],
+                _REMOTE_STATE["req_queue"],
+                _REMOTE_STATE["resp_queue"],
             )
-            for arm, name in arms:
-                ctx = environment(c, name, trial)
-                if _REMOTE_STATE is not None:
-                    ev = RemoteNeuralRaphaelEvaluator(
-                        _REMOTE_STATE["model_config"],
-                        oracle,
-                        _REMOTE_STATE["worker_id"],
-                        _REMOTE_STATE["req_queue"],
-                        _REMOTE_STATE["resp_queue"],
-                    )
-                else:
-                    ev = NeuralRaphaelEvaluator(model, oracle)
-                proof = certificate(ctx)
-                d = rollout(ctx, oracle, ev, trial, timing, proof, cfg["budget"], explore=explore)
-                data["episodes"].append(dict(arm=arm, band=name, j=j, **d))
-    data["elapsed"] = time.perf_counter() - t0
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    with gzip.open(tmp, "wt", encoding="utf8", compresslevel=2) as stream:
-        json.dump(data, stream, allow_nan=False)
-    tmp.rename(path)
-    return (
-        path.name,
-        case.rid,
-        round(data["prepare"], 2),
-        round(data["elapsed"], 2),
-        sum(len(e["decisions"]) for e in data["episodes"]),
-        sum(e["hit"] for e in data["episodes"]),
+        else:
+            ev = NeuralRaphaelEvaluator(_model(cfg["model"], cfg["model_sha"]), oracle)
+        proof = evidence(c, oracle, ms=0, nodes=cfg["solve_nodes"])
+        timing = "auto" if x["miracle"] == "start" else "off"
+        episodes = [
+            rollout(
+                c,
+                oracle,
+                ev,
+                first + j,
+                timing,
+                proof,
+                cfg["budget"],
+                explore=ExplorationConfig.from_cfg(cfg),
+            )
+            for j in range(cfg["games"])
+        ]
+    body = dict(case=x, episodes=episodes, config=digest(cfg))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(
+        gzip.compress(json.dumps(body, allow_nan=False).encode(), compresslevel=2, mtime=0)
     )
+    tmp.replace(path)
+    return path.name, sha(path)
 
 
-def run(args):
-    out = ROOT / args.name
-    out.mkdir(exist_ok=True, parents=True)
-    model = ROOT / args.model / "best.pt"
+def generate(
+    folder,
+    out,
+    *,
+    model=None,
+    mode=None,
+    workers=1,
+    dev=65,
+    games=4,
+    budget=96,
+    seed=2026,
+    solve_nodes=60000,
+    infer_device="cpu",
+    **explore,
+):
+    mode = mode or ("neural" if model else "heuristic")
+    if mode not in {"heuristic", "neural", "exit"} or bool(model) != (mode != "heuristic"):
+        raise ValueError(f"Check {mode} teacher mode and explicit model path")
+    if min(workers, dev, games, budget, solve_nodes) < 1:
+        raise ValueError("Positive workers, dev, games, budget and node limit required")
+    unknown = explore.keys() - (
+        ExplorationConfig.__dataclass_fields__.keys() - {"enabled"} | {"explore"}
+    )
+    if unknown:
+        raise ValueError(f"Unknown exploration settings {sorted(unknown)}")
+    for key in ("cf_opening_prob", "cf_defer_tp_prob"):
+        if not 0 <= explore.get(key, 0) <= 1:
+            raise ValueError(f"Invalid probability for {key}")
+    train, val = read_cases(folder, "train", "val")
+    val = [x for x in val if x["axis"] == "unseen"]
+    # Keep development labels separate from the training buffers.
+    selected = {}
+    for x in val:
+        if x["grade"] == "normal":
+            selected.setdefault(x["group"], x)
+    val = list(selected.values())
+    if dev > len(val):
+        raise ValueError("Too few independent development groups")
+    model_sha = sha(model) if model else None
+    device = (
+        ("cuda" if torch.cuda.is_available() else "cpu")
+        if model and infer_device == "auto"
+        else infer_device
+    )
     cfg = dict(
-        path=str(model),
-        sha256=hashlib.sha256(model.read_bytes()).hexdigest(),
-        version=VERSION,
-        schema=SCHEMA,
-        actions=ACTIONS,
-        materials=tables()[1],
-        **{
-            k: v
-            for k, v in vars(args).items()
-            if k not in ("workers", "count", "offset", "charges", "infer_device", "infer_batch", "infer_wait_ms")
-        },
+        mode=mode,
+        infer_device=device if model else None,
+        version=version(),
+        scenarios=sha(folder / "manifest.json"),
+        model=str(model) if model else None,
+        model_sha=model_sha,
+        budget=budget,
+        games=games,
+        seed=seed,
+        dev=dev,
+        solve_nodes=solve_nodes,
+        **explore,
     )
-    stamp = out / "config.json"
-    if not 1 <= args.games <= 100:
-        raise ValueError("games must be in [1,100] to keep streams separate")
-    if "generation" in cfg:
-        shards_per_gen = int(getattr(args, "shards", 48))
-        mech_weights_raw = getattr(args, "mech_weights", None)
-        mech_weights = json.loads(mech_weights_raw) if mech_weights_raw else None
-        indices = (
-            adaptive_generation_indices(
-                cfg["generation"], count=shards_per_gen, mech_weights=mech_weights
-            )
-            if mech_weights
-            else generation_indices(cfg["generation"], count=shards_per_gen)
-        )
-        if any(scenario(i, cfg["seed"]).axis != "train" for i in indices):
-            raise ValueError("Self-play sampled a held-out context")
-    else:
-        indices = range(args.offset, args.offset + args.count)
-    text = json.dumps(cfg, indent=2)
-    if stamp.exists() and stamp.read_text() != text:
-        raise ValueError("Mismatched teacher config")
-    if not stamp.exists():
-        tmp_stamp = out / f"config.{os.getpid()}.tmp"
-        tmp_stamp.write_text(text)
-        tmp_stamp.replace(stamp)
+    cases = train + val[:dev]
+    save(out / "config.json", cfg, frozen=True)
+    save(out / "cases.json", cases, frozen=True)
     jobs = []
-    for i in indices:
-        path = out / f"{i:05}.json.gz"
-        if (
-            args.charges is not None
-            and scenario(i, cfg["seed"]).contexts()[0].recipe.stellar_steady_hand_charges
-            not in args.charges
-        ):
-            continue
-        if not path.exists():
-            jobs.append((path, i, cfg))
-    if not jobs:
-        return
-    infer_device = getattr(args, "infer_device", None)
-    if infer_device:
-        dev = (
-            "cuda"
-            if infer_device == "auto" and torch.cuda.is_available()
-            else ("cpu" if infer_device == "auto" else infer_device)
-        )
-        srv_model = CraftResNetMLP.load_checkpoint(model)[0].eval()
+    files = {}
+    for i, x in enumerate(cases):
+        path = out / f"{i:06}.json.gz"
+        marker = path.with_suffix(".sha256")
+        if marker.exists():
+            if not path.exists() or sha(path) != load(marker):
+                raise ValueError(f"Damaged shard {path}")
+            files[path.name] = load(marker)
+        else:
+            jobs.append((path, x, cfg, seed + i * games))
+
+    def collect(results):
+        for i, (name, h) in enumerate(results):
+            save((out / name).with_suffix(".sha256"), h)
+            files[name] = h
+            if i % 25 == 0 or i + 1 == len(jobs):
+                print(f"Generated {len(files)}/{len(cases)}", flush=True)
+
+    if jobs:
         mp_ctx = mp.get_context("spawn")
-        with InferenceBatchServer(
-            srv_model,
-            args.workers,
-            device=dev,
-            max_batch=int(getattr(args, "infer_batch", 128)),
-            max_wait_ms=float(getattr(args, "infer_wait_ms", 1.5)),
-            mp_ctx=mp_ctx,
-        ) as srv:
-            with (
-                ProcessPoolExecutor(
-                    args.workers,
+        if model and device != "cpu":
+            with InferenceBatchServer(
+                training_model(model).eval(), workers, device=device, mp_ctx=mp_ctx
+            ) as srv:
+                with ProcessPoolExecutor(
+                    workers,
                     mp_context=mp_ctx,
                     initializer=_init_remote_worker,
                     initargs=(srv.model_config, srv.slot_queue, srv.req_queue, srv.resp_queues),
-                ) as pool,
-                (out / "progress.log").open("a") as log,
-            ):
-                tasks = [pool.submit(worker, x) for x in jobs]
-                for j, f in enumerate(as_completed(tasks)):
-                    result = f.result()
-                    line = f"{time.strftime('%H:%M:%S')} {j + 1}/{len(tasks)} {result}"
-                    print(line, flush=True)
-                    print(line, file=log, flush=True)
-    else:
-        with ProcessPoolExecutor(args.workers) as pool, (out / "progress.log").open("a") as log:
-            tasks = [pool.submit(worker, x) for x in jobs]
-            for j, f in enumerate(as_completed(tasks)):
-                result = f.result()
-                line = f"{time.strftime('%H:%M:%S')} {j + 1}/{len(tasks)} {result}"
-                print(line, flush=True)
-                print(line, file=log, flush=True)
-
-
-if __name__ == "__main__":
-    p = argparse.ArgumentParser()
-    p.add_argument("name")
-    p.add_argument("--model", default="exit44_soup")
-    p.add_argument("--generation", type=int, default=argparse.SUPPRESS)
-    p.add_argument("--shards", type=int, default=argparse.SUPPRESS)
-    p.add_argument("--mech-weights", type=str, default=argparse.SUPPRESS)
-    p.add_argument("--explore", action="store_true", default=argparse.SUPPRESS)
-    p.add_argument("--temp-early", type=float, default=argparse.SUPPRESS)
-    p.add_argument("--temp-mid", type=float, default=argparse.SUPPRESS)
-    p.add_argument("--cutoff-early", type=int, default=argparse.SUPPRESS)
-    p.add_argument("--cutoff-mid", type=int, default=argparse.SUPPRESS)
-    p.add_argument("--gumbel-max-considered", type=int, default=argparse.SUPPRESS)
-    p.add_argument("--cf-opening-prob", type=float, default=argparse.SUPPRESS)
-    p.add_argument("--cf-defer-tp-prob", type=float, default=argparse.SUPPRESS)
-    p.add_argument("--defer-tp-until", type=int, default=argparse.SUPPRESS)
-    p.add_argument("--infer-device", default=None)
-    p.add_argument("--infer-batch", type=int, default=128)
-    p.add_argument("--infer-wait-ms", type=float, default=1.5)
-    p.add_argument("--count", type=int, default=100)
-    p.add_argument("--offset", type=int, default=0)
-    p.add_argument("--games", type=int, default=8)
-    p.add_argument("--charges", type=int, nargs="+")
-    p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--budget", type=int, default=192)
-    p.add_argument("--solve-ms", type=int, default=0)
-    p.add_argument("--seed", type=int, default=SEED)
-    run(p.parse_args())
+                ) as pool:
+                    collect(pool.map(worker, jobs))
+        elif workers > 1:
+            with ProcessPoolExecutor(workers, mp_context=mp_ctx) as pool:
+                collect(pool.map(worker, jobs))
+        else:
+            collect(map(worker, jobs))
+    save(
+        out / "manifest.json",
+        dict(version=version(), config=digest(cfg), cases=digest(cases), files=files),
+        frozen=True,
+    )

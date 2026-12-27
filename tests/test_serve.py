@@ -171,7 +171,7 @@ def test_logging_disabled_or_unwritable_does_not_block_advice(monkeypatch, tmp_p
 
 def test_serve_tree_reuse_preview_isolation_and_handoff(tmp_path, monkeypatch):
     cli_parser = build_parser()
-    assert cli_parser.parse_args(["serve"]).sims == 192
+    assert cli_parser.parse_args(["serve"]).sims == 512
     assert serve._resolve_action_name("WasteNot2") == Action.WASTE_NOT_2
     assert serve._resolve_action_name("WasteNotII") == Action.WASTE_NOT_2
     assert serve._resolve_action_name(int(Action.WASTE_NOT_2)) == Action.WASTE_NOT_2

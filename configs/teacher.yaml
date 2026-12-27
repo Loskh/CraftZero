@@ -1,0 +1,17 @@
+# Supply --model to generate, or set model in the generate and train steps.
+steps:
+  - {command: prepare, out: runs/teacher}
+  - {command: scenarios, out: runs/teacher/cases, count: 4000, seed: 2027}
+  - command: generate
+    mode: neural
+    model: null
+    scenarios: runs/teacher/cases
+    out: runs/teacher/raw
+    workers: 2
+    infer_device: auto
+    seed: 2027
+    games: 4
+    budget: 128
+  - {command: dataset, raw: runs/teacher/raw, out: runs/teacher/data}
+  - {command: train, model: null, data: runs/teacher/data, out: runs/teacher/checkpoints, epochs: 12, lr: 0.0001}
+  - {command: report, inputs: [runs/teacher/cases, runs/teacher/data, runs/teacher/checkpoints], out: runs/teacher/report}

@@ -5,7 +5,7 @@
 CraftZero 是一个面向《最终幻想14》生产序贯决策的研究项目，结合了**校准离散随机模拟器**、**Raphael 确定性上下界证书**、**多配方条件化分解价值残差网络（ResNet-MLP）** 与 **Gumbel Sequential Halving 随机树搜索（Chance-Node MCTS）**，并由专家迭代（Expert Iteration, ExIt）驱动训练。
 
 > [!NOTE]
-> **仓库状态说明**：本仓库目前正在持续整理与重构中，现阶段已完成独立推理引擎（`inference/`）的抽离与开放；自博弈数据生成、模型训练及基准评测模块与对应文档将在整理完成后逐步补齐。
+> 在仓库根目录运行 `uv run craftzero run --config configs/smoke.yaml`，即可从无权重采数开始，验证训练、ExIt 回放、导出与 Rust 配对评测。完整步骤、数据来源和 512 搜索预算下的验收方法见[训练与复现指南](docs/training.md)。
 
 ---
 

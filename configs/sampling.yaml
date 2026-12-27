@@ -1,0 +1,19 @@
+# Desired sampling proportions, before eligibility checks
+seed: 2026
+cycle:
+  cap: 2600
+  endgame: 600
+  leveling: 400
+  novice: 120
+  sync: 200
+  eye: 80
+gear: {scrip: 35, mixed: 25, safe_slots: 25, budget: 10, high: 5}
+food: {none: 70, meal: 25, both: 5}
+specialist: 0.20
+tier_weights: [15, 25, 60]
+initial_zero: 0.70
+perturb: 0.25
+profiles:
+  safe_slots: [p70_safe_slots, p71_safe_slots, p73_safe_slots]
+  budget: [p73_budget_74, p72_budget]
+  high: [p73_mid_tc, p73_mid_nga, p73_bis_tc, p73_bis_cosmic, p74_extreme_cms]

@@ -73,7 +73,7 @@ if ($UsePgo -and -not $SkipProfileCollect) {
     if (Test-Path $Model) {
         if ($Test_Cache = Test-Path $CacheDir) { Remove-Item -Recurse -Force $CacheDir }
         if (Test-Path $Cases) {
-            & $benchExe val7x --cases $Cases --model $Model --seeds 2 --sims 192 --threads 0 --serial-lat-seeds 2
+            & $benchExe val7x --cases $Cases --model $Model --seeds 2 --sims 512 --threads 0 --serial-lat-seeds 2
             if ($LASTEXITCODE -ne 0) { throw "PGO val7x collection failed" }
         }
     } else {

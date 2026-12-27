@@ -1,0 +1,40 @@
+# Small CPU integration test. Checkpoints below are explicitly selected fixtures.
+steps:
+  - {command: prepare, out: runs/smoke}
+  - {command: scenarios, out: runs/smoke/cases, count: 4, seed: 2026}
+  - {command: generate, mode: heuristic, workers: 2, scenarios: runs/smoke/cases, out: runs/smoke/raw, games: 1, dev: 2, budget: 4, solve_nodes: 100}
+  - {command: dataset, raw: runs/smoke/raw, out: runs/smoke/data}
+  - {command: train, scratch: true, data: runs/smoke/data, out: runs/smoke/first, epochs: 1, batch: 32, device: cpu}
+  - {command: scenarios, out: runs/smoke/more, count: 3, seed: 222}
+  - command: generate
+    mode: exit
+    model: runs/smoke/first/epoch-001.pt
+    scenarios: runs/smoke/more
+    out: runs/smoke/next
+    seed: 222
+    games: 1
+    dev: 2
+    budget: 4
+    solve_nodes: 100
+  - {command: dataset, raw: runs/smoke/next, out: runs/smoke/fresh}
+  - {command: mix, teacher: runs/smoke/data, sources: [runs/smoke/fresh], out: runs/smoke/mix, share: 0.20}
+  - {command: train, model: runs/smoke/first/epoch-001.pt, data: runs/smoke/mix, out: runs/smoke/second, epochs: 1, batch: 32, device: cpu}
+  - {command: export, model: runs/smoke/second/epoch-001.pt, out: runs/smoke/second.safetensors}
+  - command: evaluate
+    models: [runs/smoke/first/epoch-001.pt, runs/smoke/second.safetensors]
+    panel: val
+    scenarios: runs/smoke/cases
+    limit: 3
+    seeds: 2
+    sims: 512
+    threads: 1
+    out: runs/smoke/evaluation
+  - command: evaluate
+    models: [runs/smoke/first/epoch-001.pt, runs/smoke/second.safetensors]
+    panel: val_7x
+    limit: 1
+    seeds: 2
+    sims: 512
+    threads: 1
+    out: runs/smoke/search
+  - {command: report, inputs: [runs/smoke/cases, runs/smoke/data, runs/smoke/first, runs/smoke/more, runs/smoke/fresh, runs/smoke/mix, runs/smoke/second, runs/smoke/evaluation, runs/smoke/search], out: runs/smoke/report}

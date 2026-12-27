@@ -19,33 +19,6 @@ HISTORY = (37391, 37389, 37394, 37384, 37385, 37386)
 CONTROL = (37323, 37326)
 SEED = 20261225
 
-# Frozen 7.x Lv100 primary validation panel:
-#   - 8 `recipe` cases strictly from unseen pool("val") Lv100 recipes
-#   - 5 `gear` cases from HISTORY / val-reserved Lv100 recipes with varied 7.3/7.4 profiles
-#   - 5 `distribution` cases with shifted condition probabilities (`actual="val"`)
-# Zero group overlap with pool("test") / panel("test") and zero rid overlap with training partitions.
-VAL_7X_SPECS = (
-    # (axis, rid, profile_id, consumable_id, specialist, ratio, actual)
-    ("recipe", 36208, "p73_budget_74", "allipebre_only", False, 0.95, "base"),
-    ("recipe", 37002, "p73_mid_nga", "allipebre_cunning", True, 0.90, "base"),
-    ("recipe", 37527, "p73_bis_tc", "allipebre_cunning", False, 0.85, "base"),
-    ("recipe", 37986, "p73_bis_cosmic", "ceviche_cunning", True, 0.95, "base"),
-    ("recipe", 36196, "p73_safe_slots", "none", False, 0.95, "base"),
-    ("recipe", 36989, "p73_safe_slots", "none", True, 0.95, "base"),
-    ("recipe", 37514, "p73_scrip", "none", False, 1.00, "base"),
-    ("recipe", 36073, "p73_safe_slots", "none", False, 1.00, "base"),
-    ("gear", 37391, "p73_mid_tc", "allipebre_only", False, 0.90, "base"),
-    ("gear", 37389, "p73_mid_nga", "allipebre_cunning", False, 0.90, "base"),
-    ("gear", 37384, "p73_safe_slots", "rroneek_only", False, 1.00, "base"),
-    ("gear", 37394, "p73_budget_74", "none", True, 1.00, "base"),
-    ("gear", 37003, "p74_extreme_cms", "allipebre_only", True, 0.95, "base"),
-    ("distribution", 36979, "p73_safe_slots", "none", False, 1.00, "val"),
-    ("distribution", 36210, "p73_safe_slots", "none", True, 1.00, "val"),
-    ("distribution", 36219, "p73_safe_slots", "allipebre_only", False, 0.90, "val"),
-    ("distribution", 36195, "p73_mid_nga", "none", True, 1.00, "val"),
-    ("distribution", 35959, "p72_budget", "none", False, 1.00, "val"),
-)
-
 
 @lru_cache(maxsize=1)
 def gear_profiles_7x() -> PlayerGearProfiles:
@@ -84,9 +57,11 @@ def gear_7x(
         specialist=bool(specialist),
         specialist_bonus=profs.specialist_bonus,
     )
+    if cms < req_craftsmanship or ctrl < req_control:
+        raise ValueError("Gear does not meet recipe requirements")
     return CrafterStats(
-        max(req_craftsmanship, cms),
-        max(req_control, ctrl),
+        cms,
+        ctrl,
         cp,
         100,
         bool(specialist),
@@ -124,19 +99,15 @@ def pool(side):
     return tuple(keys.values())
 
 
-def gear(i, tier, specialist, jitter=0):
-    e = catalog().recipes[i]
-    lv = catalog().to_recipe_spec(i).job_level
-    level = min(100, lv + (0, 2, 10)[tier])
-    scale = np.interp(level, [50, 60, 70, 80, 90, 100], [0.075, 0.17, 0.30, 0.53, 0.72, 1.0])
-    cms, ctrl, cp = ((4620, 4250, 528), (5125, 4820, 604), (5630, 5330, 697))[tier]
-    return CrafterStats(
-        max(e.req_craftsmanship, round(cms * scale) + jitter),
-        max(e.req_control, round(ctrl * scale) + jitter),
-        round(cp * (0.55 + 0.45 * scale)) + jitter,
-        level,
-        bool(specialist),
-    )
+def gear(i, tier, specialist):
+    from craftzero.pipeline.gear import options
+
+    candidates = [x[0] for x in options(i, 100)]
+    matching = [x for x in candidates if x.specialist == specialist]
+    ranked = sorted(matching or candidates, key=lambda x: x.craftsmanship + x.control + 5 * x.cp)
+    if not ranked:
+        raise ValueError(f"No eligible equipment for recipe {i}")
+    return ranked[(0, len(ranked) // 2, -1)[tier]]
 
 
 @dataclass(frozen=True)
@@ -201,19 +172,17 @@ def panel(side):
             for i in HISTORY + CONTROL
         ]
     if side == "val_7x":
-        c = catalog()
-        cases = []
-        for axis, rid, pid, cid, spec, ratio, actual in VAL_7X_SPECS:
-            e = c.recipes[rid]
-            st = gear_7x(
-                pid,
-                cid,
-                spec,
-                req_craftsmanship=e.req_craftsmanship,
-                req_control=e.req_control,
+        # Preserve the original benchmark inputs, including its historical targets.
+        return [
+            Case(
+                x["rid"],
+                CrafterStats(**x["ctx"]["stats"]),
+                x["ratio"],
+                axis=x["axis"],
+                actual="val" if x["axis"] == "distribution" else "base",
             )
-            cases.append(Case(rid, st, ratio, 0.0, axis, actual))
-        return cases
+            for x in json.loads(Path("data/val7x_cases.json").read_text())
+        ]
     if side not in ("val", "test"):
         raise ValueError(side)
     cases = []
@@ -239,7 +208,7 @@ def panel(side):
                 cases.append(
                     Case(
                         i,
-                        gear(i, t, t == 1, 7 if side == "val" else 13),
+                        gear(i, t, t == 1),
                         (0.5, 0.7, 0.95)[t],
                         0.05,
                         "gear",

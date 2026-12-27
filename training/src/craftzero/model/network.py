@@ -190,7 +190,7 @@ class CraftResNetMLP(nn.Module):
     ) -> tuple[CraftResNetMLP, dict[str, Any]]:
         from craftzero.v4.encoding import compatible_schema
 
-        payload = torch.load(path, map_location=device, weights_only=False)
+        payload = torch.load(path, map_location=device, weights_only=True)
         raw_cfg = dict(payload["config"])
         vmode = raw_cfg.pop("value_mode", "decomposed")
         if vmode != "decomposed":

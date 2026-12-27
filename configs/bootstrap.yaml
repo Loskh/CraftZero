@@ -1,0 +1,23 @@
+# Clean, weight-free start. All paths are relative to the public repository root.
+steps:
+  - {command: prepare, out: runs/bootstrap}
+  - {command: scenarios, out: runs/bootstrap/cases, count: 4000, seed: 2026}
+  - command: generate
+    mode: heuristic
+    scenarios: runs/bootstrap/cases
+    out: runs/bootstrap/raw
+    workers: 2
+    games: 4
+    budget: 96
+    dev: 65
+  - {command: dataset, raw: runs/bootstrap/raw, out: runs/bootstrap/data}
+  - command: train
+    scratch: true
+    data: runs/bootstrap/data
+    out: runs/bootstrap/checkpoints
+    epochs: 16
+    batch: 512
+    lr: 0.0015
+  - command: report
+    inputs: [runs/bootstrap/cases, runs/bootstrap/data, runs/bootstrap/checkpoints]
+    out: runs/bootstrap/report

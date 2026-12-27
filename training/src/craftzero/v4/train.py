@@ -1,21 +1,20 @@
 """Resumable V4.1+ training for the canonical decomposed policy & value heads."""
 
-import argparse
 import hashlib
 import json
 import os
-import shutil
 import time
 from copy import deepcopy
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
 import torch
 
 from craftzero.model.network import CraftResNetMLP
+from craftzero.pipeline.artifacts import digest, save, training_model, verify_data, version
 from craftzero.v4.encoding import schema
 from craftzero.v4.losses import compute_calibration_metrics, compute_decomposed_loss
-from craftzero.v4.panels import ROOT, SEED
 
 
 def fingerprint(path):
@@ -39,7 +38,11 @@ def read(
         keep = np.ones(len(ids), bool)
         if subset:
             keep = (ids == ids[-1]) if subset == "dev" else (ids != ids[-1])
-        columns = ("C", "mask", "demo_pi", "y", "demo_weight") if filter_demos else ("C", "mask", "pi", "y")
+        columns = (
+            ("C", "mask", "demo_pi", "y", "demo_weight")
+            if filter_demos
+            else ("C", "mask", "pi", "y")
+        )
         if terminal:
             if not filter_demos or "terminal" not in f:
                 raise ValueError("Terminal loss requires --filter-demos and annotated data")
@@ -94,32 +97,23 @@ def validate(model, data):
 def train(args):
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
-    device = torch.device(args.device)
-    out = ROOT / args.name
-    source = ROOT / args.data
-    old = ROOT / args.warm / "best.pt"
-    model = CraftResNetMLP.load_checkpoint(old)[0]
-    train_path = source / f"train-{args.arm}.npz"
-    composition = source / "composition.json"
-    if composition.exists():
-        replay = json.loads(composition.read_text())
-        if (
-            args.warm != replay["config"]["warm"]
-            or args.scratch
-            or args.smoke
-            or args.arm != "mix"
-            or fingerprint(old) != replay["config"]["inputs"].get(str(old))
-            or any(fingerprint(source / name) != sha for name, sha in replay["outputs"].items())
-        ):
-            raise ValueError("Generation training must use the same policy and replay files")
+    if args.epochs < 1 or args.batch < 1 or args.lr <= 0:
+        raise ValueError("Positive epochs, batch size and learning rate required")
+    device = torch.device(
+        ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
+    )
+    out, source = Path(args.name), Path(args.data)
+    verify_data(source)
+    old = Path(args.warm) if args.warm else None
+    if args.scratch == bool(old):
+        raise ValueError("Specify either scratch initialization or a parent checkpoint")
+    model = training_model(old) if old else CraftResNetMLP()
+    train_path = source / "train-mix.npz"
     w_anchor_kl = float(getattr(args, "anchor_kl", 0.0))
     w_anchor_val = float(getattr(args, "anchor_val", 0.0))
     has_anchor = (w_anchor_kl > 0.0) or (w_anchor_val > 0.0)
     if w_anchor_kl < 0.0 or w_anchor_val < 0.0 or (args.scratch and has_anchor):
         raise ValueError("Invalid warm-start regularization")
-    if args.scratch:
-        torch.manual_seed(args.seed)
-        model = CraftResNetMLP(model.config)
     model.to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4, foreach=False)
     sched = (
@@ -128,42 +122,41 @@ def train(args):
         else None
     )
     anchor = deepcopy(model).eval().requires_grad_(False) if has_anchor else None
-    dev_path = train_path if args.smoke else source / "dev-mix.npz"
+    dev_path = source / "dev-mix.npz"
     tr, train_ids = read(
         train_path,
         device,
-        "train" if args.smoke else None,
         filter_demos=getattr(args, "filter_demos", False),
         policy_miss_weight=getattr(args, "policy_miss_weight", 1.0),
         terminal=bool(getattr(args, "terminal", 0.0)),
     )
-    val, val_ids = read(dev_path, device, "dev" if args.smoke else None)
+    val, val_ids = read(dev_path, device)
     if train_ids & val_ids:
         raise ValueError("Overlapping training and validation recipes")
     cfg = dict(
         **vars(args),
-        torch=torch.__version__,
+        torch=str(torch.__version__),
         hardware=torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
         train_sha=fingerprint(train_path),
         dev_sha=fingerprint(dev_path),
-        source_sha=fingerprint(old),
+        source_sha=fingerprint(old) if old else None,
+        version=version(),
+        data_manifest=fingerprint(source / "manifest.json"),
         train=len(tr[0]),
         dev=len(val[0]),
         architecture=asdict(model.config),
     )
     out.mkdir(exist_ok=True, parents=True)
-    stamp = out / "config.json"
-    text = json.dumps(cfg, indent=2)
-    if stamp.exists():
-        if stamp.read_text() != text:
-            raise ValueError("Training configuration mismatch")
-    else:
-        stamp.write_text(text)
-    epochs = sorted(out.glob("epoch-*.pt"))
+    if (out / "best.pt").exists():
+        raise ValueError("Use an empty run directory")
+    save(out / "config.json", cfg, frozen=True)
+    epochs = sorted(out.glob("epoch-*.pt"), key=lambda f: int(f.stem.split("-")[1]))
     start = 0
     history = []
     if epochs:
-        state = torch.load(epochs[-1], map_location="cpu", weights_only=False)
+        state = torch.load(epochs[-1], map_location="cpu", weights_only=True)
+        if digest(state["meta"]["training"]) != digest(cfg):
+            raise ValueError("Checkpoint does not match this run")
         model.load_state_dict(state["state_dict"])
         opt.load_state_dict(state["optimizer"])
         if sched is not None and "scheduler" in state:
@@ -183,6 +176,7 @@ def train(args):
         model.train()
         idx = np.random.default_rng(args.seed + epoch).permutation(len(tr[0]))
         losses = []
+        components = []
         for i in range(0, len(idx), args.batch):
             ids = torch.as_tensor(idx[i : i + args.batch], device=device)
             batch_tensors = tuple(a.index_select(0, ids) for a in tr)
@@ -217,11 +211,13 @@ def train(args):
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
             opt.step()
             losses.append(stats["total_loss"])
+            components.append(stats)
         if sched is not None:
             sched.step()
         row = dict(
             epoch=epoch,
             loss=float(np.mean(losses)),
+            **{k: float(np.mean([m[k] for m in components])) for k in components[0]},
             **validate(model, val),
             seconds=time.perf_counter() - t,
         )
@@ -242,37 +238,5 @@ def train(args):
             payload["scheduler"] = sched.state_dict()
         torch.save(payload, tmp)
         tmp.rename(out / f"epoch-{epoch:03d}.pt")
-    best = min(history[1:], key=lambda r: r["ce"] + 4.0 * r["brier"] + 1.0 * r["ece"])
-    if not (out / "best.pt").exists():
-        tmp = out / f"{os.getpid()}.tmp"
-        shutil.copyfile(out / f"epoch-{best['epoch']:03d}.pt", tmp)
-        tmp.rename(out / "best.pt")
-    (out / "metrics.json").write_text(
-        json.dumps(dict(history=history, best=best), indent=2, allow_nan=False)
-    )
-
-
-def parser():
-    p = argparse.ArgumentParser()
-    p.add_argument("name")
-    p.add_argument("--data", required=True)
-    p.add_argument("--warm", default="exit44_soup")
-    p.add_argument("--scratch", action="store_true")
-    p.add_argument("--anchor-kl", type=float, default=0.04)
-    p.add_argument("--anchor-val", type=float, default=0.08)
-    p.add_argument("--filter-demos", action="store_true", default=argparse.SUPPRESS)
-    p.add_argument("--terminal", type=float, default=0.75)
-    p.add_argument("--policy-miss-weight", type=float, default=1.0)
-    p.add_argument("--cosine", action="store_true", default=argparse.SUPPRESS)
-    p.add_argument("--arm", choices=["control", "mix"], default="mix")
-    p.add_argument("--device", default="cuda")
-    p.add_argument("--seed", type=int, default=SEED)
-    p.add_argument("--lr", type=float, default=2.4e-5)
-    p.add_argument("--batch", type=int, default=512)
-    p.add_argument("--epochs", type=int, default=4)
-    p.add_argument("--smoke", action="store_true")
-    return p
-
-
-if __name__ == "__main__":
-    train(parser().parse_args())
+    save(out / "metrics.json", dict(history=history))
+    return history

@@ -5,7 +5,7 @@
 CraftZero is a research project on sequential decision-making for **Final Fantasy XIV** crafting. It integrates a **calibrated discrete stochastic simulator**, **exact Raphael lower/upper-bound certificates**, a **multi-recipe conditioned decomposed-value ResNet-MLP**, and **Gumbel Sequential Halving chance-node MCTS**, trained via Expert Iteration (ExIt).
 
 > [!NOTE]
-> **Repository Status**: This repository is currently undergoing cleanup and refactoring. At present, the standalone Rust inference engine (`inference/`) has been organized and released; the self-play data generation, model training, and benchmarking modules along with their documentation will be completed progressively.
+> Run `uv run craftzero run --config configs/smoke.yaml` at the repository root to exercise weight-free data generation, training, ExIt replay, export and paired Rust evaluation. See the [reproduction guide](docs/training-en.md) for full runs, data sources and the 512-simulation benchmark.
 
 ---
 

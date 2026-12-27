@@ -402,7 +402,7 @@ def search_advice(
 
 def create_serve_app(
     checkpoint_path: str | Path,
-    default_sims: int = 192,
+    default_sims: int = 512,
     oracle_threads: int = 4,
     target_step_penalty: float = 1e-3,
     log_dir: str | Path | None = "logs/serve",

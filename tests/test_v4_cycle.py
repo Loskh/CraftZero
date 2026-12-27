@@ -3,37 +3,83 @@ from pathlib import Path
 import pytest
 import yaml
 
-from craftzero.v4.cycle import build_commands, compute_frontier_weights, evaluate_promotion
+from craftzero.cli.main import main
+from craftzero.pipeline.artifacts import load, sha, training_model
+from craftzero.v4 import cycle
 
 
-def test_v4_cycle_plan_and_gating():
-    cfg = yaml.safe_load(Path("configs/train_v4.yaml").read_text())
-    plan = build_commands(cfg, 1, cfg["initial"], [], 4)
-    assert plan["train"][0] == "train"
-    assert plan["train"][1] == f"{cfg['prefix']}01"
-    assert "--warm" in plan["train"]
-    assert plan["arena"][0] == "arena"
-    assert "val_7x" in plan["arena"]
+def test_external_checkpoint_boundary(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(cycle, "execute", lambda cmd, opts: calls.append((cmd, opts)))
+    assert main(["run", "--config", "configs/bootstrap.yaml"]) == 0
+    assert [cmd for cmd, _ in calls] == [
+        "prepare",
+        "scenarios",
+        "generate",
+        "dataset",
+        "train",
+        "report",
+    ]
+    assert calls[2][1]["mode"] == "heuristic" and calls[4][1]["scratch"]
+    for cfg in ["configs/train_v4.yaml", "configs/teacher.yaml"]:
+        calls.clear()
+        main(["run", "--config", cfg])
+        assert [cmd for cmd, _ in calls] == ["prepare", "scenarios"]
+        assert "Awaiting external" in capsys.readouterr().out
+        with pytest.raises(ValueError, match="checkpoint"):
+            cycle.run("generate", cfg, {})
+        main(["generate", "--config", cfg, "--model", "parent.pt", "--budget", "17"])
+        assert calls[-1][1]["model"] == "parent.pt"
+        assert calls[-1][1]["budget"] == 17
+        assert not any("best.pt" in str(x) for x in yaml.safe_load(Path(cfg).read_text())["steps"])
 
-    with pytest.raises(ValueError):
-        build_commands(cfg, 9, cfg["initial"], [], 4)
 
-    cov = {
-        "strata": {
-            "train/mix/mechanism/production/hard": {"hit": 50, "games": 100},
-            "train/mix/mechanism/cosmic/easy": {"hit": 95, "games": 100},
-        }
-    }
-    w = compute_frontier_weights(cov, floor=0.85)
-    assert w["production"] > w["cosmic"]
+def test_fresh_training_resume_and_checkpoint_provenance(tmp_path):
+    from craftzero.model.network import CraftResNetMLP
+    from craftzero.v4.dataset import compile_data
+    from craftzero.v4.sampling import generate_cases
+    from craftzero.v4.teacher import generate
 
-    champ = {
-        "serve/recipe": {"macro": 0.84, "bust": 0.0, "steps": 30.0, "lost_guarantees": 0, "guaranteed_games": 100, "games": 100},
-        "net/recipe": {"macro": 0.48, "bust": 0.0, "steps": 30.0, "lost_guarantees": 0, "guaranteed_games": 0, "games": 100},
-    }
-    better = {
-        "serve/recipe": {"macro": 0.86, "bust": 0.0, "steps": 29.8, "lost_guarantees": 0, "guaranteed_games": 100, "games": 100},
-        "net/recipe": {"macro": 0.49, "bust": 0.0, "steps": 29.8, "lost_guarantees": 0, "guaranteed_games": 0, "games": 100},
-    }
-    ok, _, _ = evaluate_promotion(better, champ, cfg["gating"])
-    assert ok is True
+    folder, raw, data, trained = [tmp_path / k for k in ("cases", "raw", "data", "trained")]
+    generate_cases(folder, 1, 2026)
+    generate(folder, raw, dev=1, games=1, budget=3, solve_nodes=100)
+    assert load(raw / "config.json")["model"] is None
+    assert compile_data(raw, data) == compile_data(raw, data)
+    args = [
+        "train",
+        "--scratch",
+        "--out",
+        str(trained),
+        "--data",
+        str(data),
+        "--epochs",
+        "1",
+        "--device",
+        "cpu",
+    ]
+    main(args)
+    path = trained / "epoch-001.pt"
+    before = sha(path)
+    main(args)
+    assert sha(path) == before
+    assert not (trained / "best.pt").exists()
+    assert [m["epoch"] for m in load(trained / "metrics.json")["history"]] == [0, 1]
+    assert isinstance(training_model(path), CraftResNetMLP)
+    old = tmp_path / "old.pt"
+    CraftResNetMLP().save_checkpoint(old)
+    with pytest.raises(ValueError, match="evaluation only"):
+        training_model(old)
+    shard = raw / "000000.json.gz"
+    shard.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="changed"):
+        compile_data(raw, data)
+    with pytest.raises(ValueError, match="Damaged"):
+        generate(folder, raw, dev=1, games=1, budget=3, solve_nodes=100)
+
+
+def test_acceptance_uses_only_external_models_and_paired_512():
+    cfg = yaml.safe_load(Path("configs/acceptance.yaml").read_text())
+    steps = [x for x in cfg["steps"] if x["command"] == "evaluate"]
+    assert {x["panel"] for x in steps} == {"val_7x", "test", "test_eye", "history"}
+    assert all(x["seeds"] == 300 and x["sims"] == 512 for x in steps)
+    assert all(cycle.needs_checkpoint("evaluate", x) for x in steps)

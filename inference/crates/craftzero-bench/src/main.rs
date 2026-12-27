@@ -35,8 +35,11 @@ enum Cmd {
         model: PathBuf,
         #[arg(long, default_value_t = 300)]
         seeds: usize,
-        #[arg(long, default_value = "192")]
+        #[arg(long, default_value = "512")]
         sims: String,
+        /// Emit one row per case, budget and paired seed. Budget 0 is policy-only.
+        #[arg(long)]
+        jsonl: Option<PathBuf>,
         #[arg(long, default_value_t = 0)]
         threads: usize,
         /// Number of leading seeds run sequentially per (case, sims) for uncontended latency.
@@ -101,7 +104,13 @@ struct CtxJson {
 impl CtxJson {
     fn to_sim_context(&self) -> SimContext {
         let mut probs = [0.0_f64; NUM_CONDITIONS];
-        for (i, &p) in self.recipe.condition_probs.iter().take(NUM_CONDITIONS).enumerate() {
+        for (i, &p) in self
+            .recipe
+            .condition_probs
+            .iter()
+            .take(NUM_CONDITIONS)
+            .enumerate()
+        {
             probs[i] = p;
         }
         let spec = RecipeSpec {
@@ -163,20 +172,22 @@ struct Val7xCase {
     env_force_normal: bool,
 }
 
-fn sample_cond(rng: &mut StdRng, dist: &[(craftzero_core::Condition, f64)]) -> u8 {
-    let r: f64 = rng.random();
+fn sample_cond(r: f64, dist: &[(craftzero_core::Condition, f64)]) -> u8 {
     let mut acc = 0.0;
     for &(c, p) in dist {
         acc += p;
-        if r <= acc {
+        if r < acc {
             return c as u8;
         }
     }
     dist.last().map_or(0, |&(c, _)| c as u8)
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 struct SeedResult {
+    seed: usize,
+    quality: i32,
+    guaranteed: bool,
     success: bool,
     bust: bool,
     lost_guar: bool,
@@ -186,11 +197,13 @@ struct SeedResult {
     finish_turns: usize,
     finish_mends: usize,
     finish_buff_refreshes: usize,
+    #[serde(skip)]
     finish_trace: Vec<String>,
     latencies_ms: Vec<f64>,
 }
 
 struct CaseMetrics {
+    results: Vec<SeedResult>,
     hq: f64,
     bust: f64,
     lost_guar: usize,
@@ -220,6 +233,8 @@ fn run_single_seed(
 ) -> SeedResult {
     let had_opening = opening_route.is_some();
     let mut rng = StdRng::seed_from_u64(100_000 + seed_idx as u64);
+    // Consume exactly two environment uniforms per decision, regardless of action or budget.
+    let mut env_rng = StdRng::seed_from_u64(200_000 + seed_idx as u64);
     let mut state = SimState::initial(env_ctx);
     if case.miracle == "start" {
         state.material_miracle_available = true;
@@ -244,7 +259,20 @@ fn run_single_seed(
 
     while !state.is_terminal(env_ctx) && state.step < env_ctx.max_steps {
         let t0 = Instant::now();
-        let act = if let Some((fa, origin)) = fixed_advice(&state, ctx, worker_oracle) {
+        let act = if sims == 0 {
+            let mask = craftzero_core::legal_action_mask(&state, ctx, true);
+            let leaves = craftzero_nn::NeuralEvaluator::new(mlp).evaluate_batch(
+                worker_oracle,
+                &[state],
+                &[mask],
+            );
+            let policy = &leaves[0].priors;
+            let idx = (0..policy.len())
+                .filter(|&i| mask[i])
+                .max_by(|&i, &j| policy[i].total_cmp(&policy[j]).then(j.cmp(&i)));
+            let Some(i) = idx else { break };
+            craftzero_core::ALL_ACTIONS[i]
+        } else if let Some((fa, origin)) = fixed_advice(&state, ctx, worker_oracle) {
             if origin == "finish" {
                 guaranteed = true;
                 finish_turns += 1;
@@ -285,6 +313,9 @@ fn run_single_seed(
 
         if !is_action_legal(&state, env_ctx, act, false) {
             return SeedResult {
+                seed: seed_idx,
+                guaranteed,
+                quality: state.quality,
                 success: false,
                 bust: true,
                 lost_guar: guaranteed,
@@ -299,13 +330,7 @@ fn run_single_seed(
             };
         }
         let sr = action_success_rate(&state, act);
-        let ok = if sr >= 100 {
-            true
-        } else if sr <= 0 {
-            false
-        } else {
-            rng.random_range(0..100) < sr
-        };
+        let ok = 100.0 * env_rng.random::<f64>() < sr as f64;
         let after = apply_action_outcome(&state, env_ctx, act, ok);
         let dist = next_condition_dist(
             state.condition,
@@ -314,7 +339,7 @@ fn run_single_seed(
             act,
             Some(state.material_miracle_remaining_us),
         );
-        let next_cond = sample_cond(&mut rng, &dist);
+        let next_cond = sample_cond(env_rng.random::<f64>(), &dist);
         state = after.with_condition(next_cond);
         prev_act = Some(act);
     }
@@ -323,6 +348,9 @@ fn run_single_seed(
     let success = completed && state.quality >= env_ctx.target_quality;
     let bust = !completed;
     SeedResult {
+        seed: seed_idx,
+        guaranteed,
+        quality: state.quality,
         success,
         bust,
         lost_guar: guaranteed && !success,
@@ -349,6 +377,7 @@ fn run_val7x_case_sims(
     seeds: usize,
     sims: usize,
     serial_lat_seeds: usize,
+    workers: usize,
     dump_finish_traces: bool,
 ) -> CaseMetrics {
     let t_sims = Instant::now();
@@ -384,9 +413,12 @@ fn run_val7x_case_sims(
     let rem_start = serial_n;
     if rem_start < seeds {
         let next_idx = AtomicUsize::new(rem_start);
-        let n_workers = std::thread::available_parallelism()
-            .map_or(8, std::num::NonZero::get)
-            .min(seeds - rem_start);
+        let n_workers = if workers > 0 {
+            workers
+        } else {
+            std::thread::available_parallelism().map_or(8, std::num::NonZero::get)
+        }
+        .min(seeds - rem_start);
         let chunks: Vec<Vec<SeedResult>> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(n_workers);
             for _ in 0..n_workers {
@@ -446,6 +478,7 @@ fn run_val7x_case_sims(
         seed0_finish_trace,
         uncontended_lat_ms,
         wall_s: t_sims.elapsed().as_secs_f64(),
+        results,
     }
 }
 
@@ -470,13 +503,19 @@ fn run_val7x(
     model_path: &Path,
     seeds: usize,
     sims_csv: &str,
+    jsonl: Option<&Path>,
     threads: usize,
     serial_lat_seeds: usize,
     cache_dir: Option<&Path>,
     dump_finish_traces: bool,
 ) -> Result<()> {
     let cases: Vec<Val7xCase> = serde_json::from_slice(&std::fs::read(cases_path)?)?;
+    anyhow::ensure!(seeds > 0 && !cases.is_empty(), "Empty evaluation");
     let mlp = SafetensorsMlp::load(model_path)?;
+    let mut file = jsonl
+        .map(std::fs::File::create)
+        .transpose()?
+        .map(std::io::BufWriter::new);
     let sims_list: Vec<usize> = sims_csv
         .split(',')
         .filter(|s| !s.trim().is_empty())
@@ -533,8 +572,24 @@ fn run_val7x(
                 seeds,
                 sims,
                 serial_lat_seeds,
+                threads,
                 dump_finish_traces,
             );
+            if let Some(writer) = file.as_mut() {
+                use std::io::Write;
+                let mut rows = m.results;
+                rows.sort_by_key(|r| r.seed);
+                for row in rows {
+                    serde_json::to_writer(
+                        &mut *writer,
+                        &serde_json::json!({
+                            "label": case.label, "budget": sims, "result":row
+                        }),
+                    )?;
+                    writeln!(writer)?;
+                }
+                writer.flush()?;
+            }
             summary_parts.push(format!(
                 "budget={sims} {:.1}%({:.1}s) steps={:.2} fin={:.2} mend={:.2} ref={} searches={} sims_executed={}",
                 m.hq * 100.0,
@@ -583,7 +638,11 @@ fn run_val7x(
     }
 
     let n_cases = cases.len() as f64;
-    println!("\n=== val_7x summary ({seeds} seeds, {} cases, total wall={:.1}s) ===", cases.len(), t_total.elapsed().as_secs_f64());
+    println!(
+        "\n=== val_7x summary ({seeds} seeds, {} cases, total wall={:.1}s) ===",
+        cases.len(),
+        t_total.elapsed().as_secs_f64()
+    );
     for (&sims, agg) in sims_list.iter().zip(aggs.iter_mut()) {
         let axis_avgs: Vec<(String, f64)> = agg
             .by_axis
@@ -633,6 +692,7 @@ fn main() -> Result<()> {
             model,
             seeds,
             sims,
+            jsonl,
             threads,
             serial_lat_seeds,
             cache_dir,
@@ -642,10 +702,30 @@ fn main() -> Result<()> {
             &model,
             seeds,
             &sims,
+            jsonl.as_deref(),
             threads,
             serial_lat_seeds,
             cache_dir.as_deref(),
             dump_finish_traces,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_defaults_match_serving_budget() {
+        let cli = Cli::try_parse_from(["craftzero-bench", "val7x"]).unwrap();
+        let Cmd::Val7x { sims, seeds, .. } = cli.cmd;
+        assert_eq!((sims.as_str(), seeds), ("512", 300));
+    }
+
+    #[test]
+    fn skip_zero_probability_conditions() {
+        use craftzero_core::Condition;
+        let dist = [(Condition::Normal, 0.0), (Condition::Good, 1.0)];
+        assert_eq!(sample_cond(0.0, &dist), Condition::Good as u8);
     }
 }

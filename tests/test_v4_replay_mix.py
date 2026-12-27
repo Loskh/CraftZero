@@ -1,79 +1,61 @@
-import json
-
 import numpy as np
 import pytest
 
-from craftzero.v4 import replay_mix as mix
+from craftzero.pipeline.artifacts import load, save, sha, verify_data, version
+from craftzero.v4.replay_mix import mix
 
 
-def test_fraction_and_unique_sampling():
-    assert mix.fraction(1) == 0.4
-    assert mix.fraction(8) == pytest.approx(0.15)
-    sample = mix.sample_rows(60, 100, 0.4, 123)
-    assert len(set(sample)) == 40
-    np.testing.assert_array_equal(sample, mix.sample_rows(60, 100, 0.4, 123))
-    with pytest.raises(ValueError):
-        mix.sample_rows(60, 39, 0.4, 123)
-    with pytest.raises(ValueError):
-        mix.fraction(0)
+def compiled(folder, rid, n, dev=99, dtype=np.float32):
+    folder.mkdir()
+    for side, ids in [("train", [rid] * n), ("dev", [dev])]:
+        np.savez(folder / f"{side}-mix.npz", rid=ids, y=np.arange(len(ids), dtype=dtype))
+    files = {p.name: sha(p) for p in folder.glob("*.npz")}
+    save(folder / "manifest.json", dict(version=version(), files=files, raw=folder.name))
+    return folder
 
 
-def test_build_retains_dev_and_rejects_mismatch(tmp_path, monkeypatch):
-    monkeypatch.setattr(mix, "ROOT", tmp_path)
-    monkeypatch.setattr(mix, "tables", lambda: (None, "hq"))
-    monkeypatch.setattr(
-        mix,
-        "partitions",
-        lambda: {
-            (m, dev): ([3] if dev else [1, 2]) for m in mix.MECHANISMS for dev in (True, False)
-        },
-    )
-    old, current, model = (tmp_path / x for x in ("teacher", "current", "warm"))
-    for path in (old, current, model):
-        path.mkdir()
-    ckpt = model / "best.pt"
-    ckpt.write_bytes(b"example")
-    meta = dict(
-        schema=mix.SCHEMA,
-        version=mix.VERSION,
-        actions=mix.ACTIONS,
-        design=3,
-        generation=1,
-        materials="hq",
-        sha256=mix.fingerprint(ckpt),
-    )
-    for path, rid, n in ((old, 1, 40), (current, 2, 60)):
-        (path / "coverage.json").write_text(json.dumps(dict(config=meta)))
-        np.savez(path / "train-mix.npz", rid=np.full(n, rid), y=np.arange(n))
-    dev = old / "dev-mix.npz"
-    np.savez(dev, rid=np.full(10, 1))
+def test_age_weighted_window_static_dev_and_unique_teacher(tmp_path):
+    teacher = compiled(tmp_path / "teacher", 1, 60)
+    sources = [compiled(tmp_path / "older", 2, 20), compiled(tmp_path / "current", 3, 40)]
+    out = tmp_path / "combined"
 
-    def run():
-        return mix.build("out", "current", "teacher", "warm", 1)
+    def run(dest):
+        return mix(sources, teacher, dest, share=0.4, decay=0.5, seed=123)
 
-    with pytest.raises(ValueError, match="partition"):
-        run()
-    assert not (tmp_path / "out").exists()
-    np.savez(dev, rid=np.full(10, 3))
-    with pytest.raises(ValueError, match="generation"):
-        mix.build("out", "current", "teacher", "warm", 2)
-    a = run()
-    assert a == run()
-    assert a["counts"] == dict(fresh=60, teacher=40, share=0.4)
-    assert (tmp_path / "out" / dev.name).read_bytes() == dev.read_bytes()
-    with np.load(tmp_path / "out" / "train-mix.npz") as z:
-        assert np.count_nonzero(z["rid"] == 2) == 60
-    ckpt.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="checkpoint"):
-        run()
+    counts = run(out)
+    assert counts == run(out) == run(tmp_path / "copy")
+    assert counts == dict(selfplay_rows=60, per_source=[20, 40], teacher=40, share=0.4, decay=0.5)
+    assert sha(out / "dev-mix.npz") == sha(teacher / "dev-mix.npz")
+    with np.load(out / "train-mix.npz") as z, np.load(tmp_path / "copy" / "train-mix.npz") as other:
+        assert z["rid"].tolist() == [2] * 20 + [3] * 40 + [1] * 40
+        assert z["sample_weight"].tolist() == [0.5] * 20 + [1.0] * 80
+        assert len(set(z["y"][-40:])) == 40
+        np.testing.assert_array_equal(z["y"], other["y"])
+    with pytest.raises(ValueError, match="Incompatible"):
+        mix(sources, teacher, out, share=0.1)
+    with pytest.raises(ValueError, match="distinct"):
+        mix([out], teacher, tmp_path / "recursive")
+    with pytest.raises(ValueError, match="distinct"):
+        mix(sources * 2, teacher, tmp_path / "duplicate")
 
 
-def test_eight_generations_are_disjoint_and_train_only():
-    from craftzero.v4.sampling import generation_indices, scenario
-
-    indices = [i for g in range(1, 9) for i in generation_indices(g)]
-    assert len(indices) == len(set(indices)) == 384
-    assert min(indices) >= 1000
-    assert all(scenario(i).axis == "train" for i in indices)
-    with pytest.raises(ValueError):
-        generation_indices(0)
+def test_reject_contaminated_or_invalid_inputs(tmp_path):
+    teacher = compiled(tmp_path / "teacher", 1, 10)
+    current = compiled(tmp_path / "current", 2, 30)
+    with pytest.raises(ValueError, match="unique"):
+        mix([current], teacher, tmp_path / "short", share=0.5)
+    with pytest.raises(ValueError, match="verlapping"):
+        mix([compiled(tmp_path / "bad", 99, 10)], teacher, tmp_path / "leak")
+    with pytest.raises(ValueError, match="dtype"):
+        mix([compiled(tmp_path / "wrong", 3, 10, dtype=np.float64)], teacher, tmp_path / "dtype")
+    assert mix([current], teacher, tmp_path / "zero", share=0.0)["teacher"] == 0
+    meta = load(teacher / "manifest.json")
+    save(teacher / "manifest.json", dict(meta, version="before-rule-fix"))
+    with pytest.raises(ValueError, match="Foreign"):
+        mix([current], teacher, tmp_path / "stale")
+    save(teacher / "manifest.json", dict(meta, files={}))
+    with pytest.raises(ValueError, match="Foreign"):
+        verify_data(teacher)
+    (current / "train-mix.npz").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="changed"):
+        verify_data(current)
