@@ -31,6 +31,8 @@ def benchmark_case(row, c):
 def cases_for(panel, scenarios):
     if panel == "val_7x":
         return load("data/val7x_cases.json")
+    if panel == "test_hard":
+        return load("data/benchmarks/test_hard_v1.json")
     if panel == "history":
         specs = historical_panel("history")
         rows = [dict(label=x.label, axis=x.axis, rid=x.rid, miracle=x.miracle) for x in specs]
@@ -38,7 +40,7 @@ def cases_for(panel, scenarios):
     else:
         if panel not in ("val", "test", "val_eye", "test_eye") or not scenarios:
             raise ValueError(
-                "Use val_7x, history or a frozen val/test[_eye] panel with --scenarios"
+                "Use val_7x, history, test_hard or a frozen val/test[_eye] panel with --scenarios"
             )
         folder = Path(scenarios)
         (rows,) = read_cases(folder, panel)
@@ -104,9 +106,13 @@ def tags(c, panel):
     ]
     if c["expert"]:
         labels.append("expert_recipe")
+    if panel == "test_hard":
+        labels.append(c["outfit"])
+        if not c["expert"]:
+            labels.append("non_expert_recipe")
     if c["cosmic"]:
         labels.append("cosmic_recipe")
-    if c["gear_type"] in {"mixed", "scrip", "safe_slots", "leveling"}:
+    if c["gear_type"] in {"mixed", "scrip", "safe_slots", "unmelded", "leveling"}:
         labels.append("no_overmeld")
     if axis == "unseen":
         labels.append(c["grade"])

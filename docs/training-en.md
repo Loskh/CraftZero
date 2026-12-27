@@ -58,6 +58,28 @@ Both methods run in the same Rust benchmark binary. The policy-only method choos
 
 For the new panels, `primary` equally weights available targets and low/typical builds within each unseen group, then averages groups. High gear and Trained Eye are separate. See `summary.csv`, `cases.csv`, `report.md` and `report.json` for success, full quality, tier downgrades, failures, lost guarantees, separate mean steps for completed and successful games, and paired differences with 95% intervals from 2,000 bootstrap resamples of paired seeds. Keep the per-seed JSONL for inspection. Limited evaluations are marked in the report.
 
+### Level-100 stress test
+
+Run [the 25 frozen `test_hard` cases](../data/benchmarks/test_hard_v1.json) separately after choosing a candidate. They reuse five held-out recipe groups from `test`. Keep their scores separate to avoid counting groups twice. No `--scenarios` directory is needed.
+
+```bash
+uv run craftzero evaluate --panel test_hard --models exit44_soup.safetensors runs/bootstrap/candidate.safetensors --sims 512 --seeds 300 --threads 0 --out runs/bootstrap/test_hard
+```
+
+Each group uses a level-100 unsynced carpenter recipe and a level-100 player. Targets are full HQ quality, tier three for collectables or an explicit mission requirement. All five builds use HQ items of at least i690. One is unmelded and the other four use only guaranteed slots. Each must pass both stat gates. Starts use zero quality, no consumables, no specialization and no Material Miracle.
+
+| Section | Equipment | Craftsmanship / control / CP |
+| --- | --- | --- |
+| `i690` | Full i690 | 4760 / 4405 / 580 |
+| `i720_690` | i720 tools and armor, i690 accessories | 5210 / 4705 / 581 |
+| `i720_750_unmelded` | i720 tools and armor, i750 accessories, no materia | 5120 / 4565 / 550 |
+| `i720_750` | i720 tools and armor, i750 accessories, guaranteed slots | 5252 / 4749 / 599 |
+| `i750` | Full i750 | 5536 / 4992 / 599 |
+
+Estimate workload as `required progress / base progress + remaining target quality / base quality`. Select groups at i690 using the `val_7x` median workload (at least 82.58), upper quartile durability (at most 70) and lower quartile CP (at most 610.25 on every build). All five builds share the same goals and environment seeds. This static filter cannot predict policy success. Expert status only affects reporting, with three groups under `non_expert_recipe` and two under `expert_recipe`.
+
+The `primary` score weights `i690` and `i720_690` equally within each group and averages the five groups. Compare `i720_690` with `i720_750` to isolate the effect of upgrading all five accessories. Compare `i720_750_unmelded` with `i720_750` to measure the effect of melding the same items. Rebuild the frozen file with `uv run python -m craftzero.benchmarks`.
+
 ## Checks
 
 Run `uv run pytest -q` after preparing the solver. Rust coverage runs with `cargo test --release --locked --manifest-path inference/Cargo.toml -p craftzero-bench -p craftzero-core -p craftzero-search`.
