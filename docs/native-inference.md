@@ -1,6 +1,6 @@
 # CraftZero 进程内推理
 
-构建目标为 x64。默认动态库只需模型权重。ACT 版本额外支持读取外部配方快照。两种构建的文件名相同，请分目录保存。原有 Python 用的 `craftzero_solver` 保持独立。
+构建目标为 x64。默认动态库只需模型权重。启用 `catalog` 后支持读取外部配方快照。两种构建的文件名相同，请分目录保存。原有 Python 用的 `craftzero_solver` 保持独立。
 
 ## 构建与安装
 
@@ -10,17 +10,9 @@
 # Craftimizer
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference
 
-# ACT（生成同名 DLL）
+# 外部配方查询（生成同名 DLL）
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features catalog
-dotnet build act-extension -c Release -p:ActDir="D:\Games\FFXIV_Utils\ACT"
 ```
-
-### ACT 与 OverlayPlugin
-
-1. 将 `CraftZeroExtension.dll`、启用 catalog 的 `craftzero_inference.dll`、`exit44_soup.safetensors` 和 `data/raphael_catalog.json` 放在同一目录。使用 64 位 ACT，加载 OverlayPlugin 和 CraftZeroExtension。
-2. 在 OverlayPlugin 中加载本地 `overlay/index.html`，保留同目录的 JS 和 CSS。打开设置并勾选「使用 ACT 本地推理（DLL）」。状态应为「DLL: 在线」。旧配置默认继续用 HTTP。
-3. 本地模式通过 OverlayPlugin 调用 ACT 扩展。扩展在后台依次处理模型加载、目录查询和推理。无需启动 craftzero-serve。加载失败时可悬停查看错误。收藏品档位与技能图标沿用现有外部数据源，仍可能联网。
-4. 求解缓存位于 `%LOCALAPPDATA%\CraftZero\cache\solver`。手动替换 DLL 或快照后请重启 ACT。在线权重更新在下一次制作开始时生效。
 
 ### Craftimizer
 
@@ -49,9 +41,8 @@ var action = CraftZero.CraftimizerAdapter.ToAction(advice.Action);
 
 [Hugging Face 模型仓库](https://huggingface.co/Loskh/CraftZero) 公开提供权重和签名清单。客户端先访问 `https://huggingface.co/Loskh/CraftZero/resolve/main/`，请求超时、下载失败、清单验签或权重校验失败时，对相应文件改用 `https://hf-mirror.com/Loskh/CraftZero/resolve/main/`。两个源均匿名访问。模型在本地运行，更新请求不包含制作盘面。
 
-- ACT 首次启用本地推理时优先使用已验证的缓存或随包权重，并在后台检查一次更新。没有任何本地文件时会先尝试下载。已加载的引擎在本次制作期间保持不变。新权重加载成功后才释放旧引擎。
 - Craftimizer 可在后台调用 `await models.UpdateAsync()`。成功时得到模型路径。检查失败时捕获异常并继续使用已有引擎。若路径有变化，等当前制作结束、所有推理调用完成后再用新路径创建引擎。纯离线宿主只需使用 `LocalPath()` 或传入自己的本地路径。Rust DLL 和 HTTP 服务本身不会发起网络请求。
-- 两个宿主共享 `%LOCALAPPDATA%\CraftZero\models`。成功检查后 12 小时内优先复用，手动检查可传入 `force: true`。文件锁避免两个进程同时写入。更新器校验签名、规则版本、编码器、ABI、文件大小和 SHA-256，拒绝降级以及同版本换包。新权重按哈希命名，先写临时文件再替换，最后才切换清单。旧权重暂不自动删除。
+- C# 更新器的默认缓存目录为  `%LOCALAPPDATA%\CraftZero\models`。成功检查后 12 小时内优先复用，手动检查可传入 `force: true`。文件锁避免两个进程同时写入。更新器校验签名、规则版本、编码器、ABI、文件大小和 SHA-256，拒绝降级以及同版本换包。新权重按哈希命名，先写临时文件再替换，最后才切换清单。旧权重暂不自动删除。
 
 ### 发布兼容的新权重
 
@@ -75,7 +66,7 @@ python inference/scripts/sign_model.py /path/to/exit45_soup.safetensors --versio
 
 ## 更新配方快照
 
-构建不访问网络。HTTP 构建由 craftzero-data 的 embedded 特性压缩并嵌入仓库的 `data/raphael_catalog.json`。ACT 使用同格式外部 JSON。更新时可在仓库根目录运行以下命令。需要 Python 3.11 以上，无额外依赖。
+构建不访问网络。HTTP 构建由 craftzero-data 的 embedded 特性压缩并嵌入仓库的 `data/raphael_catalog.json`。启用 `catalog` 的动态库可以读取同格式的外部 JSON。更新时可在仓库根目录运行以下命令。需要 Python 3.11 以上，无额外依赖。
 
 ```sh
 python datagen/src/craftzero/catalog_gen.py --output data/raphael_catalog.next.json

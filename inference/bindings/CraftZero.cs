@@ -132,7 +132,7 @@ namespace CraftZero
             {
                 lock (LoadLock)
                 {
-                    // ACT loads plugins from outside its executable directory. Keep the native
+                    // Resolve the DLL next to the plugin assembly. Keep the native
                     // module loaded for the lifetime of the process, including solver workers.
                     if (module == IntPtr.Zero)
                     {

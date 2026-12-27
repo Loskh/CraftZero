@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -19,7 +18,6 @@ use craftzero_search::InferenceEngine;
 use serde_json::{Value, json};
 
 use crate::logger::JsonlLogger;
-use crate::overlay;
 use crate::protocol::{
     AdviseRequest, HealthModelInfo, HealthResponse, HealthServerInfo, round_probs_map,
 };
@@ -34,7 +32,6 @@ pub struct AppState {
     pub logger: JsonlLogger,
     pub health_model: HealthModelInfo,
     pub health_server: HealthServerInfo,
-    pub overlay_dir: Option<PathBuf>,
 }
 
 fn attach_cors_headers(headers: &mut axum::http::HeaderMap) {
@@ -68,13 +65,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health_handler))
         .route("/advise", post(advise_handler))
         .route("/recipes/lookup", get(recipe_lookup_handler))
-        .route("/overlay", get(overlay::redirect_to_slash))
-        .route("/overlay/", get(overlay::index_handler))
-        .route("/overlay/index.html", get(overlay::index_handler))
-        .route("/overlay/style.css", get(overlay::style_handler))
-        .route("/overlay/actions.js", get(overlay::actions_handler))
-        .route("/overlay/overlay_bridge.js", get(overlay::bridge_handler))
-        .route("/overlay/app.js", get(overlay::app_handler))
         .layer(middleware::from_fn(cors_middleware))
         .with_state(state)
 }
