@@ -6,15 +6,7 @@ CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离�
 
 ## V2 冠军模型
 
-| 项目 | 值 |
-| --- | --- |
-| 协议 | `cz-policy-v2`：严格时齐的纯 MDP 编码（`x[15] = 0`，`x[57] = 0`） |
-| 网络 | 固定 512×4，`value_hidden = 256`，约 236 万参数 |
-| 步数上限 | 128 |
-| 收尾 | 无表确定性接管（`table_free`），不构建 Raphael DP 表 |
-| 权重 SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
-
-权重文件（`.safetensors`）随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
+https://huggingface.co/Loskh/CraftZero
 
 ## 快速开始：构建核心库
 
@@ -31,7 +23,7 @@ using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"model.safet
 Console.WriteLine(engine.InfoJson());
 ```
 
-`InfoJson()` 应返回 `"schema": "cz-policy-v2"`、上面的 SHA-256、`"table_free": true` 和 `"max_steps": 128`。选项与请求格式见 [JSON 接口](docs/api.md)，C / C# 接入见[进程内推理](docs/native-inference.md)。库本身不写日志。
+`InfoJson()` 应返回 `"schema": "cz-policy-v2"`、与模型页一致的 SHA-256、`"table_free": true` 和 `"max_steps": 128`。选项与请求格式见 [JSON 接口](docs/api.md)，C / C# 接入见[进程内推理](docs/native-inference.md)。库本身不写日志。
 ## 结果
 
 ### 无表部署（619 项 Val，每项 16 个种子，共 9,904 局）

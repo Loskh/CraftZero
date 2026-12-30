@@ -6,15 +6,7 @@ CraftZero is a research project on sequential decision-making for **Final Fantas
 
 ## V2 champion
 
-| Property | Value |
-| --- | --- |
-| Schema | `cz-policy-v2`: strictly time-homogeneous pure-MDP encoding (`x[15] = 0`, `x[57] = 0`) |
-| Network | Fixed 512×4, `value_hidden = 256`, 2.36M parameters |
-| Step limit | 128 |
-| Finishing | Table-free deterministic handoff (`table_free`), no Raphael DP table |
-| Weights SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
-
-The weights file (`.safetensors`) is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
+https://huggingface.co/Loskh/CraftZero
 
 ## Quick start: build the core library
 
@@ -31,7 +23,7 @@ using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"model.safet
 Console.WriteLine(engine.InfoJson());
 ```
 
-`InfoJson()` should report `"schema": "cz-policy-v2"`, the SHA-256 above, `"table_free": true` and `"max_steps": 128`. See the [JSON API](docs/api.md) for options and the request format, and [in-process inference](docs/native-inference.md) for C and C# integration. The library writes no logs.
+`InfoJson()` should report `"schema": "cz-policy-v2"`, the SHA-256 listed on the model page, `"table_free": true` and `"max_steps": 128`. See the [JSON API](docs/api.md) for options and the request format, and [in-process inference](docs/native-inference.md) for C and C# integration. The library writes no logs.
 ## Results
 
 ### Table-free deployment (619 Val scenarios, 16 seeds each, 9,904 games)
