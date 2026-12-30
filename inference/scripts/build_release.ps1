@@ -1,13 +1,15 @@
 <#
 .SYNOPSIS
-    Build CraftZero Rust inference release binaries for generic x86-64, AVX2 (x86-64-v3),
-    and AVX-512 (x86-64-v4) with optional Profile-Guided Optimization (PGO) and fat LTO.
+    Build the CraftZero core library (craftzero_inference.dll) and craftzero-bench for generic
+    x86-64, AVX2 (x86-64-v3) and AVX-512 (x86-64-v4) with optional Profile-Guided Optimization (PGO)
+    and fat LTO. The library is built with -LibFeatures (default: champion table-free preset).
 #>
 param(
     [string]$OutDir = "",
     [string]$Model = "",
     [string]$Cases = "",
     [string[]]$Targets = @("generic", "avx2", "avx512"),
+    [string]$LibFeatures = "catalog,long-crafts,v8-tablefree-default",
     [switch]$NoPgo,
     [switch]$SkipProfileCollect
 )
@@ -23,9 +25,9 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $ManifestPath = Join-Path $InferenceRoot "Cargo.toml"
 $TargetMap = @{
-    "generic" = @{ Cpu = "";            Suffix = "craftzero-serve-win-x64.exe";        BenchSuffix = "craftzero-bench-win-x64.exe" }
-    "avx2"    = @{ Cpu = "x86-64-v3";   Suffix = "craftzero-serve-win-x64-avx2.exe";   BenchSuffix = "craftzero-bench-win-x64-avx2.exe" }
-    "avx512"  = @{ Cpu = "x86-64-v4";   Suffix = "craftzero-serve-win-x64-avx512.exe"; BenchSuffix = "craftzero-bench-win-x64-avx512.exe" }
+    "generic" = @{ Cpu = "";            Suffix = "craftzero_inference-win-x64.dll";        BenchSuffix = "craftzero-bench-win-x64.exe" }
+    "avx2"    = @{ Cpu = "x86-64-v3";   Suffix = "craftzero_inference-win-x64-avx2.dll";   BenchSuffix = "craftzero-bench-win-x64-avx2.exe" }
+    "avx512"  = @{ Cpu = "x86-64-v4";   Suffix = "craftzero_inference-win-x64-avx512.dll"; BenchSuffix = "craftzero-bench-win-x64-avx512.exe" }
 }
 
 $Sysroot = (& rustc --print sysroot).Trim()
@@ -40,7 +42,7 @@ $MergedProf = Join-Path $ProfDir "merged.profdata"
 $CacheDir = Join-Path $InferenceRoot "target\pgo-solver-cache"
 
 function Invoke-CargoBuild {
-    param([string]$RustFlags, [string[]]$Packages, [bool]$FatLto)
+    param([string]$RustFlags, [string[]]$Packages, [bool]$FatLto, [string]$Features = "")
     $prevFlags = $env:RUSTFLAGS
     $prevLto = $env:CARGO_PROFILE_RELEASE_LTO
     $prevCgu = $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
@@ -52,6 +54,7 @@ function Invoke-CargoBuild {
         }
         $pkgArgs = @()
         foreach ($p in $Packages) { $pkgArgs += @("-p", $p) }
+        if ($Features) { $pkgArgs += @("--features", $Features) }
         & cargo build --manifest-path $ManifestPath --release @pkgArgs
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     } finally {
@@ -67,7 +70,7 @@ if ($UsePgo -and -not $SkipProfileCollect) {
     New-Item -ItemType Directory -Force -Path $ProfDir | Out-Null
 
     $genFlags = "-C profile-generate=$ProfDir"
-    Invoke-CargoBuild -RustFlags $genFlags -Packages @("craftzero-bench", "craftzero-serve") -FatLto $false
+    Invoke-CargoBuild -RustFlags $genFlags -Packages @("craftzero-bench") -FatLto $false
 
     $benchExe = Join-Path $InferenceRoot "target\release\craftzero-bench.exe"
     if (Test-Path $Model) {
@@ -113,9 +116,10 @@ foreach ($t in $Targets) {
     $label = if ($UsePgo) { "$t + PGO + fat LTO" } else { "$t + fat LTO" }
     Write-Host "=== Building $label ($flagStr) ===" -ForegroundColor Cyan
 
-    Invoke-CargoBuild -RustFlags $flagStr -Packages @("craftzero-serve", "craftzero-bench") -FatLto $true
-
-    Copy-Item -Force (Join-Path $InferenceRoot "target\release\craftzero-serve.exe") (Join-Path $OutDir $cfg.Suffix)
+    # Separate builds keep the library preset from unifying into the bench binary.
+    Invoke-CargoBuild -RustFlags $flagStr -Packages @("craftzero-inference") -FatLto $true -Features $LibFeatures
+    Copy-Item -Force (Join-Path $InferenceRoot "target\release\craftzero_inference.dll") (Join-Path $OutDir $cfg.Suffix)
+    Invoke-CargoBuild -RustFlags $flagStr -Packages @("craftzero-bench") -FatLto $true
     Copy-Item -Force (Join-Path $InferenceRoot "target\release\craftzero-bench.exe") (Join-Path $OutDir $cfg.BenchSuffix)
     $szMb = [math]::Round((Get-Item (Join-Path $OutDir $cfg.Suffix)).Length / 1MB, 2)
     Write-Host "  -> $($cfg.Suffix) ($szMb MB)" -ForegroundColor Green

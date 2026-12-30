@@ -348,17 +348,17 @@ stages:
       exit_anchor_kl: 0.35
       exit_target_temp: 1.0
 
-  # Stage 6: evaluate and serve with the table-free preset.
+  # Stage 6: evaluate and deploy the core library with the table-free preset.
   - id: stage6_bench
     tool: craftzero-bench
     features: [v8-tablefree-default]
     panels: [val_7x, test_eye, test_hard, test]
     seeds: 300
     budgets: [0, 512]
-  - id: stage6_serve
-    tool: craftzero-serve
-    features: [long-crafts, v8-tablefree-default]
-    runtime_flags: [--table-free, --model]
+  - id: stage6_library
+    tool: craftzero-inference
+    features: [catalog, long-crafts, v8-tablefree-default]
+    create_options: [model]
     preset_v8_tablefree:
       co_root_passthrough: true
       horizon_scale: 4.0

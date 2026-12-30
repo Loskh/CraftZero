@@ -11,31 +11,27 @@ CraftZero is a research project on sequential decision-making for **Final Fantas
 | Schema | `cz-policy-v2`: strictly time-homogeneous pure-MDP encoding (`x[15] = 0`, `x[57] = 0`) |
 | Network | Fixed 512×4, `value_hidden = 256`, 2.36M parameters |
 | Step limit | 128 |
-| Finishing | Table-free deterministic handoff (`--table-free`), no Raphael DP table |
+| Finishing | Table-free deterministic handoff (`table_free`), no Raphael DP table |
 | Weights SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
 The weights file `v2r_xp04_nj025_750.safetensors` is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
 
-## Quick start: serving
+## Quick start: build the core library
 
-You need a Rust toolchain with edition 2024 support (1.85 or newer). Build from the repository root:
-
-```powershell
-cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
-```
-
-Start the server. You **must pass both `--table-free` and `--model` at runtime**. The build features only set the search preset. They do not turn off the DP tables or locate the V2 weights.
+CraftZero ships as an in-process core library (C ABI plus a C# binding). There is no HTTP server. You need a Rust toolchain with edition 2024 support (1.85 or newer). Build from the repository root:
 
 ```powershell
-inference/target/release/craftzero-serve --table-free --model <path>/v2r_xp04_nj025_750.safetensors
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features "catalog,long-crafts,v8-tablefree-default"
 ```
 
-```powershell
-curl http://127.0.0.1:8765/health
+The output is `inference/target/release/craftzero_inference.dll` (`libcraftzero_inference.so` on Linux). Builds with `v8-tablefree-default` use table-free mode by default, so an instance needs only the weights path:
+
+```csharp
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+Console.WriteLine(engine.InfoJson());
 ```
 
-`/health` should report `"schema_version": "cz-policy-v2"` and the SHA-256 above, and advice responses should report `meta.max_steps` as `128`. See the [HTTP API](docs/serve-api.md). By default the server logs requests and decisions to `logs/serve/YYYY-MM-DD.jsonl`; disable this with `--no-log`.
-
+`InfoJson()` should report `"schema": "cz-policy-v2"`, the SHA-256 above, `"table_free": true` and `"max_steps": 128`. See the [JSON API](docs/api.md) for options and the request format, and [in-process inference](docs/native-inference.md) for C and C# integration. The library writes no logs.
 ## Results
 
 ### Table-free deployment (619 Val scenarios, 16 seeds each, 9,904 games)
@@ -49,7 +45,7 @@ curl http://127.0.0.1:8765/health
 - The net win difference between the table-free run and the parity record is 0.
 - `esc_soft_fast` runs 32.9% fewer simulations than the earlier v2h table-based serving preset.
 - Cold start ([record](docs/champion/cold5_zero_table_bench.json)): 4.09 s versus 31.79 s (7.8× faster), with 112.5 MiB versus 1,433.5 MiB peak memory (12.7× less).
-- The live server uses about 25 MiB of RAM. With Raphael DP tables, processes reach 3–5 GiB on the large evaluation panels.
+- A live library instance uses about 25 MiB of RAM. With Raphael DP tables, processes reach 3–5 GiB on the large evaluation panels.
 
 ### Four-panel acceptance (B07: table-free champion)
 
@@ -77,7 +73,7 @@ The champion `v2r_xp04_nj025_750` passed all four paired acceptance panels with 
 - [Reproduction guide](docs/reproduce-en.md): evaluate the release bundle or train from scratch
 - [Evaluation protocol](docs/evaluation-en.md)
 - [Architecture](docs/architecture.md)
-- [HTTP API](docs/serve-api.md)
+- [JSON API](docs/api.md)
 - [In-process inference (C / C#)](docs/native-inference.md) (Chinese)
 - [V2 dataset](docs/dataset-v2-en.md)
 - [Model card](models/README.md)

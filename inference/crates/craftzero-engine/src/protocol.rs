@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use craftzero_core::{ALL_ACTIONS, Action, Condition, CrafterStats, RecipeInput, SimState};
 use serde::{Deserialize, Serialize};
 
@@ -344,39 +342,6 @@ pub struct AdviseResponse {
     pub meta: Option<ServeMetaResp>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct HealthResponse {
-    pub status: &'static str,
-    pub checkpoint: String,
-    pub model: HealthModelInfo,
-    pub server: HealthServerInfo,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct HealthModelInfo {
-    pub name: String,
-    pub epoch: Option<i32>,
-    pub sha256: String,
-    pub encoder: String,
-    pub input_dim: usize,
-    pub num_actions: usize,
-    pub value_mode: &'static str,
-    pub schema_version: String,
-    pub backend: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct HealthServerInfo {
-    pub rules_version: String,
-    pub default_sims: usize,
-    pub oracle_threads: usize,
-    pub target_step_penalty: f64,
-    pub catalog_recipes: usize,
-    pub catalog_source: String,
-    pub disk_cache_enabled: bool,
-    pub cache_dir: Option<String>,
-}
-
 pub fn is_preview_source(source: Option<&str>) -> bool {
     matches!(
         source,
@@ -428,19 +393,6 @@ pub fn resolve_action_name(name: Option<&str>) -> Option<Action> {
         }
     }
     None
-}
-
-pub fn round_probs_map(dist: &[(Condition, f64)]) -> BTreeMap<String, f64> {
-    let mut out = BTreeMap::new();
-    for &(cond, p) in dist {
-        if p > 0.0 {
-            out.insert(
-                cond.name().to_string(),
-                (p * 1_000_000.0).round() / 1_000_000.0,
-            );
-        }
-    }
-    out
 }
 
 #[cfg(test)]

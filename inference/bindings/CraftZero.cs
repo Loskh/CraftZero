@@ -110,6 +110,10 @@ namespace CraftZero
         [DllImport(Library, CallingConvention = Cdecl)]
         private static extern IntPtr cz_create(byte[] model, byte[]? catalog, byte[]? cache, uint threads, out IntPtr instance);
         [DllImport(Library, CallingConvention = Cdecl)]
+        private static extern IntPtr cz_create_json(byte[] options, out IntPtr instance);
+        [DllImport(Library, CallingConvention = Cdecl)]
+        private static extern IntPtr cz_info_json(Inference instance, out IntPtr result);
+        [DllImport(Library, CallingConvention = Cdecl)]
         private static extern IntPtr cz_advise(Inference instance, ref CzRequest request, out CzAdvice advice);
         [DllImport(Library, CallingConvention = Cdecl)]
         private static extern IntPtr cz_advise_json(Inference instance, byte[] request, out IntPtr result);
@@ -123,8 +127,32 @@ namespace CraftZero
         private static readonly object LoadLock = new object();
         private static IntPtr module;
 
+        public const uint AbiVersion = 2;
+
         public Inference(string model, string? catalog = null, string? cache = null, uint threads = 1)
             : base(true)
+        {
+            LoadNative();
+            Check(cz_create(Utf8(model), catalog == null ? null : Utf8(catalog),
+                cache == null ? null : Utf8(cache), threads, out var instance));
+            SetHandle(instance);
+        }
+
+        private Inference(IntPtr instance)
+            : base(true)
+        {
+            SetHandle(instance);
+        }
+
+        /// Create from a cz_create_json options object, e.g. {"model":"...","table_free":true}.
+        public static Inference FromOptionsJson(string options)
+        {
+            LoadNative();
+            Check(cz_create_json(Utf8(options), out var instance));
+            return new Inference(instance);
+        }
+
+        private static void LoadNative()
         {
             if (!Environment.Is64BitProcess)
                 throw new PlatformNotSupportedException("CraftZero requires x64.");
@@ -143,11 +171,15 @@ namespace CraftZero
                     }
                 }
             }
-            if (cz_abi_version() != 1)
+            if (cz_abi_version() != AbiVersion)
                 throw new InvalidOperationException("Incompatible CraftZero ABI.");
-            Check(cz_create(Utf8(model), catalog == null ? null : Utf8(catalog),
-                cache == null ? null : Utf8(cache), threads, out var instance));
-            SetHandle(instance);
+        }
+
+        /// Model metadata, resolved options and status ("ok" or "recovering").
+        public string InfoJson()
+        {
+            Check(cz_info_json(this, out var result));
+            return Take(result);
         }
 
         public CzAdvice Advise(CzRequest request)

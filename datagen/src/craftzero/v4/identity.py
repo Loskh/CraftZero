@@ -118,8 +118,9 @@ def context(req):
         **{k: getattr(req.recipe, k) for k in FIELDS},
     )
     stats = CrafterStats(
-        **req.stats.model_dump(
-            include={
+        **{
+            k: getattr(req.stats, k)
+            for k in (
                 "craftsmanship",
                 "control",
                 "cp",
@@ -127,8 +128,9 @@ def context(req):
                 "specialist",
                 "manipulation",
                 "splendorous_buff",
-            }
-        )
+            )
+            if hasattr(req.stats, k)
+        }
     )
     recipe = calibrated(recipe, m.cosmic, level=stats.level)
     return SimContext.create(

@@ -31,13 +31,13 @@ The weights are distributed with the release bundle. Training ancestry and argum
 
 ## Local use
 
-Build the server with `--features "long-crafts,v8-tablefree-default"`, then run:
+Build the `craftzero-inference` core library with `--features "catalog,long-crafts,v8-tablefree-default"`, then create an instance:
 
-```bash
-craftzero-serve --table-free --model v2r_xp04_nj025_750.safetensors
+```csharp
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
 ```
 
-Both flags are required at runtime. See the [request format](https://github.com/Loskh/CraftZero/blob/main/docs/serve-api.md) and the [reproduction guide](https://github.com/Loskh/CraftZero/blob/main/docs/reproduce-en.md). The model requires CraftZero's feature encoder and action mapping. Changes to game rules, unseen recipes or incorrect state inputs may affect recommendation quality.
+This build uses table-free mode by default. See the [JSON API](https://github.com/Loskh/CraftZero/blob/main/docs/api.md) and the [reproduction guide](https://github.com/Loskh/CraftZero/blob/main/docs/reproduce-en.md). The model requires CraftZero's feature encoder and action mapping. Changes to game rules, unseen recipes or incorrect state inputs may affect recommendation quality.
 
 ## Historical V1 reference
 

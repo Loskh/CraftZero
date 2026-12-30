@@ -5,7 +5,8 @@
 extern "C" {
 #endif
 
-/* ABI v1, x64, C calling convention, default alignment. Boolean fields are 0/1. */
+/* ABI v2, x64, C calling convention, default alignment. Boolean fields are 0/1.
+ * v2 adds cz_create_json and cz_info_json. The v1 structs and functions are unchanged. */
 typedef struct CzHandle CzHandle;
 typedef struct CzRecipe {
     uint32_t recipe_id;
@@ -95,10 +96,21 @@ typedef struct CzAdvice {
  * and JSON strings are NUL-terminated UTF-8. Input buffers are borrowed.
  * Use NULL for no catalog/cache. Catalog loading requires the catalog feature.
  * Keep the library loaded for process lifetime (background solver workers).
+ *
+ * cz_create_json takes a JSON object. Only "model" is required:
+ *   {"model": "v2r_xp04_nj025_750.safetensors", "catalog": null, "cache_dir": null,
+ *    "cache_max_mb": 2048, "threads": 1, "sims": 512, "table_free": <build preset>,
+ *    "table_free_nodes": 200000, "confident_budget": null, "low_value_threshold": null,
+ *    "uncertain_escape": false, "reuse_counts_toward_budget": false}
+ * Unknown keys are errors. cz_create(model, catalog, cache_dir, threads) equals
+ * cz_create_json with those four keys. cz_info_json reports the model, the
+ * resolved options and "status" ("ok", or "recovering" after a worker panic).
  */
 uint32_t cz_abi_version(void);
 char *cz_create(const char *model, const char *catalog, const char *cache_dir,
                 uint32_t threads, CzHandle **out);
+char *cz_create_json(const char *options, CzHandle **out);
+char *cz_info_json(const CzHandle *handle, char **out);
 char *cz_advise(const CzHandle *handle, const CzRequest *request, CzAdvice *out);
 char *cz_advise_json(const CzHandle *handle, const char *request, char **out);
 char *cz_lookup_json(const CzHandle *handle, const char *query, char **out);

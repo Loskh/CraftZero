@@ -27,14 +27,13 @@ It must equal `champion.safetensors_sha256` in [lineage.json](champion/lineage.j
 85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d
 ```
 
-### 2. Serve
+### 2. Build the core library
 
 ```bash
-cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
-inference/target/release/craftzero-serve --table-free --model <model>
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features "catalog,long-crafts,v8-tablefree-default"
 ```
 
-`--table-free` and `--model` are runtime flags. Pass both.
+Create an instance with `cz_create_json` and `{"model": "<model>"}` (`Inference.FromOptionsJson` in C#). This build turns `table_free` on by default; `cz_info_json` should report `"table_free": true`.
 
 ### 3. Four-panel paired benchmark
 

@@ -393,9 +393,17 @@ def frozen_v2(meta):
 # inference table. The immutable recipe templates, game rules and split didn't
 # change. Only allow the audited pair together, and only for the two exact
 # manifests above. Training archives and checkpoints still require version().
+# Removing the HTTP server only dropped its packages (axum, tokio, chrono) from
+# inference/Cargo.lock. The solver sources and their dependency versions didn't change.
 _FIXED_BOUNDS = (
-    "db50425b5cb27d9125592710514bf3d406deb102656b9ebf071a7c6d9324740c",
-    "d8a63f8c26ac84b44eb45d4bf6c30530c7a5d5a83581c074c4dea22fb8f4971c",
+    (
+        "db50425b5cb27d9125592710514bf3d406deb102656b9ebf071a7c6d9324740c",
+        "d8a63f8c26ac84b44eb45d4bf6c30530c7a5d5a83581c074c4dea22fb8f4971c",
+    ),
+    (
+        "db50425b5cb27d9125592710514bf3d406deb102656b9ebf071a7c6d9324740c",
+        "bafc990d43fe534ee4121407b9912d8529af76c0d753d425c428922c3e9f0db0",
+    ),
 )
 
 
@@ -406,7 +414,7 @@ def _published(meta, expected):
     old = meta["sources"]
     engine = current["simulator"], current["solver"]
     return (
-        engine in ((old["simulator"], old["solver"]), _FIXED_BOUNDS)
+        engine in ((old["simulator"], old["solver"]), *_FIXED_BOUNDS)
         and all(current[k] == old[k] for k in ("format", "rules", "encoding"))
         and all(current["tables"].get(k) == v for k, v in old["tables"].items())
     )

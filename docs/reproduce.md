@@ -27,14 +27,13 @@
 85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d
 ```
 
-### 2. 启动服务
+### 2. 构建核心库
 
 ```bash
-cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
-inference/target/release/craftzero-serve --table-free --model <model>
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features "catalog,long-crafts,v8-tablefree-default"
 ```
 
-`--table-free` 和 `--model` 是运行时参数，两者都要传。
+用 `{"model": "<model>"}` 调用 `cz_create_json`（C# 为 `Inference.FromOptionsJson`）。该构建默认开启 `table_free`，`cz_info_json` 应报告 `"table_free": true`。
 
 ### 3. 四面板配对评测
 
