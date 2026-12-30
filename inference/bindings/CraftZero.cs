@@ -129,6 +129,9 @@ namespace CraftZero
 
         public const uint AbiVersion = 2;
 
+        /// Directory containing craftzero_inference.dll. Defaults to the assembly folder.
+        public static string? LibraryDirectory { get; set; }
+
         public Inference(string model, string? catalog = null, string? cache = null, uint threads = 1)
             : base(true)
         {
@@ -164,8 +167,15 @@ namespace CraftZero
                     // module loaded for the lifetime of the process, including solver workers.
                     if (module == IntPtr.Zero)
                     {
-                        var dir = Path.GetDirectoryName(typeof(Inference).Assembly.Location)!;
-                        module = LoadLibraryExW(Path.Combine(dir, Library + ".dll"), IntPtr.Zero, 0x1100);
+                        // ACT loads plugins from a byte array, so Assembly.Location can be empty.
+                        var dir = LibraryDirectory;
+                        if (string.IsNullOrEmpty(dir))
+                        {
+                            var location = typeof(Inference).Assembly.Location;
+                            if (!string.IsNullOrEmpty(location)) dir = Path.GetDirectoryName(location);
+                        }
+                        if (string.IsNullOrEmpty(dir)) dir = AppDomain.CurrentDomain.BaseDirectory;
+                        module = LoadLibraryExW(Path.Combine(dir!, Library + ".dll"), IntPtr.Zero, 0x1100);
                         if (module == IntPtr.Zero)
                             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                     }
