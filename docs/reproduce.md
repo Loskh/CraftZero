@@ -1,4 +1,4 @@
-# 复现冠军模型 `craftzero-v2-1230`
+# 复现冠军模型 `v2r_xp04_nj025_750`
 
 [English](reproduce-en.md) · [评测协议](evaluation.md) · [冠军配置](../configs/champion_v2.yaml) · [训练记录](champion/lineage.json)
 
@@ -15,7 +15,7 @@
 
 ### 1. 校验权重
 
-把发布包中的 `craftzero-v2-1230.safetensors` 放到任意目录，下文记作 `<model>`。
+把发布包中的 `v2r_xp04_nj025_750.safetensors` 放到任意目录，下文记作 `<model>`。
 
 ```powershell
 (Get-FileHash <model> -Algorithm SHA256).Hash.ToLower()   # Linux: sha256sum <model>
@@ -247,9 +247,9 @@ uv run --no-sync craftzero learn-policy \
 ```
 
 ```bash
-uv run --no-sync craftzero export-policy --model runs/v2r-xp04-nj025/policy-000750.pt --out runs/v2r-xp04-nj025/craftzero-v2-1230.safetensors
+uv run --no-sync craftzero export-policy --model runs/v2r-xp04-nj025/policy-000750.pt --out runs/v2r-xp04-nj025/v2r_xp04_nj025_750.safetensors
 ```
 
 ### Stage 6：构建与验收
 
-按路径 A 的第 2、3 步，用确切的 `--features` 构建服务和评测程序，以 `runs/v2r-xp04-nj025/craftzero-v2-1230.safetensors` 作为 `<model>` 运行四面板配对评测。
+按路径 A 的第 2、3 步，用确切的 `--features` 构建服务和评测程序，以 `runs/v2r-xp04-nj025/v2r_xp04_nj025_750.safetensors` 作为 `<model>` 运行四面板配对评测。

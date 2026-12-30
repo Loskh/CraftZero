@@ -1,4 +1,4 @@
-# Reproducing the champion `craftzero-v2-1230`
+# Reproducing the champion `v2r_xp04_nj025_750`
 
 [简体中文](reproduce.md) · [Evaluation protocol](evaluation-en.md) · [Champion config](../configs/champion_v2.yaml) · [Training record](champion/lineage.json)
 
@@ -15,7 +15,7 @@ Path A evaluates and serves the weights from the release bundle. Path B trains f
 
 ### 1. Verify the weights
 
-Put `craftzero-v2-1230.safetensors` from the release bundle in any directory, called `<model>` below.
+Put `v2r_xp04_nj025_750.safetensors` from the release bundle in any directory, called `<model>` below.
 
 ```powershell
 (Get-FileHash <model> -Algorithm SHA256).Hash.ToLower()   # Linux: sha256sum <model>
@@ -247,9 +247,9 @@ uv run --no-sync craftzero learn-policy \
 ```
 
 ```bash
-uv run --no-sync craftzero export-policy --model runs/v2r-xp04-nj025/policy-000750.pt --out runs/v2r-xp04-nj025/craftzero-v2-1230.safetensors
+uv run --no-sync craftzero export-policy --model runs/v2r-xp04-nj025/policy-000750.pt --out runs/v2r-xp04-nj025/v2r_xp04_nj025_750.safetensors
 ```
 
 ### Stage 6: build and accept
 
-Follow steps 2 and 3 of path A: build the server and benchmark with the exact `--features`, and run the four-panel paired benchmark with `runs/v2r-xp04-nj025/craftzero-v2-1230.safetensors` as `<model>`.
+Follow steps 2 and 3 of path A: build the server and benchmark with the exact `--features`, and run the four-panel paired benchmark with `runs/v2r-xp04-nj025/v2r_xp04_nj025_750.safetensors` as `<model>`.

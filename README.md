@@ -4,7 +4,7 @@
 
 CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离散随机模拟器、纯网络策略/价值模型和随机树搜索（Chance-Node MCTS）。
 
-## V2 冠军模型：`craftzero-v2-1230`
+## V2 冠军模型：`v2r_xp04_nj025_750`
 
 | 项目 | 值 |
 | --- | --- |
@@ -14,7 +14,7 @@ CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离�
 | 收尾 | 无表确定性接管（`table_free`），不构建 Raphael DP 表 |
 | 权重 SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-权重文件 `craftzero-v2-1230.safetensors` 随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
+权重文件 `v2r_xp04_nj025_750.safetensors` 随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
 
 ## 快速开始：构建核心库
 
@@ -27,7 +27,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 产物为 `inference/target/release/craftzero_inference.dll`（Linux 为 `libcraftzero_inference.so`）。`v8-tablefree-default` 构建默认使用无表模式，创建实例时只需给出权重路径：
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
 Console.WriteLine(engine.InfoJson());
 ```
 
@@ -49,7 +49,7 @@ Console.WriteLine(engine.InfoJson());
 
 ### 四面板正式验收（B07：冠军零表引擎）
 
-冠军模型 `craftzero-v2-1230` 使用零表预设（`v8-tablefree-default`，不构建 Raphael DP 表）完成全部四面板正式配对验收（每项 300 个配对种子，512 次模拟，128 步，完整数据见 [b07_summary_all4.json](docs/champion/b07_summary_all4.json)）：
+冠军模型 `v2r_xp04_nj025_750` 使用零表预设（`v8-tablefree-default`，不构建 Raphael DP 表）完成全部四面板正式配对验收（每项 300 个配对种子，512 次模拟，128 步，完整数据见 [b07_summary_all4.json](docs/champion/b07_summary_all4.json)）：
 
 | 面板 | 场景 | 纯网 / 512 宏平均 | B07 达标局数（逐局率） | 对 V1 基线 `exit44_soup` | 对带表上一代 `B06` | 未完工 / 丢保底 | 耗时 / 峰值内存（对比 `B06`） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
