@@ -55,6 +55,6 @@ CraftZero builds upon open-source software and empirical research from the FFXIV
 
 ## Licenses
 
-- **CraftZero Source Code**: Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
+- **CraftZero Source Code**: Licensed under the [MIT License](LICENSE).
 - **Pretrained Model Weights & Artifacts (e.g., `.safetensors`)**: Licensed under [CC BY-NC-SA 4.0 (Attribution-NonCommercial-ShareAlike 4.0 International)](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-- **Vendored/Adapted Raphael Solver Crates (`raphael-sim`, `raphael-solver`)**: Retain upstream [Apache License 2.0](LICENSE-RAPHAEL) notices (one-way compatible when combined under AGPL-3.0).
+- **Vendored/Adapted Raphael Solver Crates (`raphael-sim`, `raphael-solver`)**: Retain upstream [Apache License 2.0](LICENSE-RAPHAEL) notices.

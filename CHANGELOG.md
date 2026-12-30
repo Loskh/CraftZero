@@ -11,6 +11,10 @@
 - `cz_create_json`：用 JSON 选项创建实例，支持 `table_free`、`table_free_nodes`、`uncertain_escape`、`confident_budget`、`low_value_threshold` 等此前只有服务端才有的参数。
 - `cz_info_json`：返回模型元数据、解析后的选项和状态，替代 `/health`。
 
+### 变更
+
+- 主体源代码的授权由 AGPL-3.0 改为 MIT。模型权重与数据产物仍为 CC BY-NC-SA 4.0，Raphael 组件仍为 Apache-2.0。
+
 ### 移除
 
 - `craftzero-serve`（HTTP 接口、JSONL 日志）及 Python 的 `craftzero serve` 子命令和 FastAPI、uvicorn、pydantic 依赖。
@@ -18,7 +22,7 @@
 
 ### English
 
-The HTTP mode is gone. CraftZero ships only as the in-process `craftzero-inference` core library (C ABI v2 and the C# binding). Build it with `--features "catalog,long-crafts,v8-tablefree-default"` and create instances with `cz_create_json` (`Inference.FromOptionsJson` in C#); that build defaults to table-free mode. New `cz_create_json` options replace the former server flags and `cz_info_json` replaces `/health`. Removed `craftzero-serve`, the Python `craftzero serve` command and its FastAPI, uvicorn and pydantic dependencies. `docs/serve-api.md` is now `docs/api.md`.
+The HTTP mode is gone. CraftZero ships only as the in-process `craftzero-inference` core library (C ABI v2 and the C# binding). Build it with `--features "catalog,long-crafts,v8-tablefree-default"` and create instances with `cz_create_json` (`Inference.FromOptionsJson` in C#); that build defaults to table-free mode. New `cz_create_json` options replace the former server flags and `cz_info_json` replaces `/health`. Removed `craftzero-serve`, the Python `craftzero serve` command and its FastAPI, uvicorn and pydantic dependencies. `docs/serve-api.md` is now `docs/api.md`. CraftZero source is now under the MIT License instead of AGPL-3.0; model weights and data stay under CC BY-NC-SA 4.0 and Raphael components under Apache-2.0.
 
 ## [2.0.0](https://github.com/Loskh/CraftZero/compare/v1.1.1...v2.0.0) — 2026-12-30
 

@@ -55,6 +55,6 @@ CraftZero 的研究与实现得益于 FFXIV 生产社区的开源项目与实测
 
 ## 开源协议（Licenses）
 
-- **CraftZero 主体源代码**：采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 授权。
+- **CraftZero 主体源代码**：采用 [MIT License](LICENSE) 授权。
 - **预训练模型权重与数据产物（如 `.safetensors`）**：采用 [CC BY-NC-SA 4.0（署名-非商业性使用-相同方式共享 4.0 国际）](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans) 授权。
-- **内置并改编的 Raphael 求解器组件（`raphael-sim`、`raphael-solver`）**：保留上游 [Apache License 2.0](LICENSE-RAPHAEL) 授权声明（与 AGPL-3.0 兼容组合分发）。
+- **内置并改编的 Raphael 求解器组件（`raphael-sim`、`raphael-solver`）**：保留上游 [Apache License 2.0](LICENSE-RAPHAEL) 授权声明。
