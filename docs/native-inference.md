@@ -76,13 +76,14 @@ python inference/scripts/sign_model.py /path/to/model.safetensors --version <N> 
 
 仅兼容现有规则与模型协议的版本可直接更新。新的协议或制作规则需先发布适配的客户端。只支持 `cz-v4.1` 的旧客户端无法加载 `cz-policy-v2`。
 
-## ABI v2
+## ABI v3
 
 [C 头文件](../inference/include/craftzero.h) 使用默认对齐、C 调用约定、UTF-8 零结尾字符串。C# 封装使用 SafeHandle。调用会阻塞当前线程。每个实例独立持有模型和会话缓存。线程参数默认 1，0 表示使用全部核心。可选目录缓存最大 2048 MB。
 
-- `cz_abi_version()` 返回 2。v2 新增 `cz_create_json` 和 `cz_info_json`，v1 的结构体和函数不变。先用 `cz_create` 或 `cz_create_json` 创建实例，再调用 `cz_advise`。结构体不经过 JSON。请求和输出在 x64 上分别是 136 和 24 字节。返回的 action 为 -1 时没有动作。
+- `cz_abi_version()` 返回 3。v2 新增 `cz_create_json` 和 `cz_info_json`，v3 新增 `cz_reset`，v1 的结构体和函数不变。先用 `cz_create` 或 `cz_create_json` 创建实例，再调用 `cz_advise`。结构体不经过 JSON。请求和输出在 x64 上分别是 136 和 24 字节。返回的 action 为 -1 时没有动作。
 - `cz_advise_json` 可获取候选动作、模型评分和元数据。请求格式见 [JSON 接口](api.md#cz_advise_json)，要求显式传入正整数 `recipe.rlvl` 和布尔值 `recipe.is_cosmic`。
 - `cz_info_json` 返回模型元数据、解析后的选项和 `status`，用于启动自检。
+- 实例在请求之间保留各制作的搜索树、按配方准备的场景和后台探测，随机数也跨制作共用。`cz_reset`（C# 为 `Reset()`）清空这些状态并重置随机数，之后的回答与新建实例一致，模型不重新加载。要让记录的请求能单独重放，在每次制作的第一个请求前调用一次。
 - `cz_lookup_json` 接受例如 `{"recipe_id":37391,"level":100}` 的过滤条件，返回 matches 和 total。需启用 catalog 并在创建时指定文件路径。即便加载了目录，推理仍直接使用传入的配方。
 - 创建、查询和推理成功时返回空指针。失败时返回错误字符串。所有返回的错误和 JSON 字符串都由调用方用 `cz_string_free` 释放一次。所有调用结束后用 `cz_destroy` 释放句柄。后台线程池可能继续存活，DLL 应保留到进程退出。
 - 使用可信权重和配方快照。调用方负责遵守指针、长度和生命周期约定。进程内推理与宿主共享内存及资源。

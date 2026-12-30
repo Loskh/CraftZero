@@ -5,8 +5,9 @@
 extern "C" {
 #endif
 
-/* ABI v2, x64, C calling convention, default alignment. Boolean fields are 0/1.
- * v2 adds cz_create_json and cz_info_json. The v1 structs and functions are unchanged. */
+/* ABI v3, x64, C calling convention, default alignment. Boolean fields are 0/1.
+ * v2 adds cz_create_json and cz_info_json, v3 adds cz_reset.
+ * The v1 structs and functions are unchanged. */
 typedef struct CzHandle CzHandle;
 typedef struct CzRecipe {
     uint32_t recipe_id;
@@ -114,6 +115,9 @@ char *cz_info_json(const CzHandle *handle, char **out);
 char *cz_advise(const CzHandle *handle, const CzRequest *request, CzAdvice *out);
 char *cz_advise_json(const CzHandle *handle, const char *request, char **out);
 char *cz_lookup_json(const CzHandle *handle, const char *query, char **out);
+/* Drop all search trees, prepared scenarios and background probes and reseed the RNG.
+ * The handle then answers like a newly created one without reloading the model. */
+char *cz_reset(const CzHandle *handle);
 void cz_string_free(char *text);
 /* Destroy each handle once after all calls have returned. */
 void cz_destroy(CzHandle *handle);

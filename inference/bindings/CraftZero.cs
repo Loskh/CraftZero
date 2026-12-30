@@ -120,6 +120,8 @@ namespace CraftZero
         [DllImport(Library, CallingConvention = Cdecl)]
         private static extern IntPtr cz_lookup_json(Inference instance, byte[] query, out IntPtr result);
         [DllImport(Library, CallingConvention = Cdecl)]
+        private static extern IntPtr cz_reset(Inference instance);
+        [DllImport(Library, CallingConvention = Cdecl)]
         private static extern void cz_destroy(IntPtr instance);
         [DllImport(Library, CallingConvention = Cdecl)]
         private static extern void cz_string_free(IntPtr text);
@@ -127,7 +129,7 @@ namespace CraftZero
         private static readonly object LoadLock = new object();
         private static IntPtr module;
 
-        public const uint AbiVersion = 2;
+        public const uint AbiVersion = 3;
 
         /// Directory containing craftzero_inference.dll. Defaults to the assembly folder.
         public static string? LibraryDirectory { get; set; }
@@ -209,6 +211,9 @@ namespace CraftZero
             Check(cz_lookup_json(this, Utf8(query), out var result));
             return Take(result);
         }
+
+        /// Forget all crafts and reseed the RNG. Answers then match a new instance; the model stays loaded.
+        public void Reset() => Check(cz_reset(this));
 
         protected override bool ReleaseHandle()
         {

@@ -145,7 +145,7 @@ impl Drop for TempModel {
 
 #[test]
 fn abi_version_and_option_validation() {
-    assert_eq!(cz_abi_version(), 2);
+    assert_eq!(cz_abi_version(), 3);
     let model = TempModel::new("options");
     for bad in [
         json!({}),
@@ -170,7 +170,7 @@ fn policy_v2_advice_and_info_through_c_abi() {
 
     let info = info(handle);
     assert_eq!(info["status"], "ok");
-    assert_eq!(info["abi_version"], 2);
+    assert_eq!(info["abi_version"], 3);
     assert_eq!(info["max_steps"], SERVE_MAX_STEPS);
     assert_eq!(info["model"]["schema"], "cz-policy-v2");
     assert_eq!(info["model"]["encoder"], "policy128_v2");
@@ -244,4 +244,40 @@ fn legacy_create_matches_json_defaults() {
     let handle = create(&json!({ "model": model.model() })).unwrap();
     assert_eq!(info(handle)["options"], legacy["options"]);
     unsafe { cz_destroy(handle) };
+}
+
+#[test]
+fn reset_answers_like_a_new_handle() {
+    let model = TempModel::new("reset");
+    let options = json!({ "model": model.model(), "table_free": true, "table_free_nodes": 50_000 });
+    let request = fixture_request().to_string();
+    let decision = |v: &Value| {
+        (
+            v["action"].clone(),
+            v["candidates"].clone(),
+            v["meta"]["cache_hit"].clone(),
+        )
+    };
+
+    let fresh = create(&options).unwrap();
+    let expected = decision(&call_json(cz_advise_json, fresh, &request).unwrap());
+    unsafe { cz_destroy(fresh) };
+    assert_eq!(expected.2, false);
+
+    let handle = create(&options).unwrap();
+    let first = decision(&call_json(cz_advise_json, handle, &request).unwrap());
+    assert_eq!(first, expected);
+    // The prepared scenario is reused until a reset discards it.
+    let again = call_json(cz_advise_json, handle, &request).unwrap();
+    assert_eq!(again["meta"]["cache_hit"], true);
+
+    assert_eq!(unsafe { cz_reset(handle) }, ptr::null_mut());
+    assert_eq!(
+        decision(&call_json(cz_advise_json, handle, &request).unwrap()),
+        expected
+    );
+    assert_eq!(info(handle)["status"], "ok");
+    unsafe { cz_destroy(handle) };
+
+    assert_eq!(take(unsafe { cz_reset(ptr::null()) }), "null handle");
 }
