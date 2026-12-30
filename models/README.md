@@ -19,7 +19,7 @@ CraftZero predicts crafting actions and outcomes for Final Fantasy XIV. The mode
 
 | Property | Value |
 | --- | --- |
-| File | `v2r_xp04_nj025_750.safetensors` |
+| File | See `filename` in `manifest.json` |
 | Architecture | 512 wide, 4 residual blocks, `value_hidden` 256, 2.36M parameters, FP32 |
 | Schema | `cz-policy-v2`, encoder `policy128_v2`, 128 inputs, 38 actions |
 | Step limit | 128 |
@@ -34,7 +34,7 @@ The weights are distributed with the release bundle. Training ancestry and argum
 Build the `craftzero-inference` core library with `--features "catalog,long-crafts,v8-tablefree-default"`, then create an instance:
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"model.safetensors\"}");
 ```
 
 This build uses table-free mode by default. See the [JSON API](https://github.com/Loskh/CraftZero/blob/main/docs/api.md) and the [reproduction guide](https://github.com/Loskh/CraftZero/blob/main/docs/reproduce-en.md). The model requires CraftZero's feature encoder and action mapping. Changes to game rules, unseen recipes or incorrect state inputs may affect recommendation quality.
@@ -45,7 +45,7 @@ This build uses table-free mode by default. See the [JSON API](https://github.co
 
 ## Manifest
 
-`manifest.json` describes the current weights. The `v2r_xp04_nj025_750` entry has no `size` and no `signature` yet, so update clients that verify signatures will reject it. The publisher signs it with `inference/scripts/sign_model.py` before an online release. Clients should verify the release signature and the downloaded file's size and SHA-256 before loading.
+`manifest.json` describes the current weights. The current entry has no `size` and no `signature` yet, so update clients that verify signatures will reject it. The publisher signs it with `inference/scripts/sign_model.py` before an online release. Clients should verify the release signature and the downloaded file's size and SHA-256 before loading.
 
 ## License
 

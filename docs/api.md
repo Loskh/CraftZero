@@ -17,7 +17,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 `cz_create_json(options, &handle)` takes one JSON object. Only `model` is required, and unknown keys are errors.
 
 ```json
-{"model": "v2r_xp04_nj025_750.safetensors", "catalog": "raphael_catalog.json", "threads": 0}
+{"model": "model.safetensors", "catalog": "raphael_catalog.json", "threads": 0}
 ```
 
 | Key | Default | Description |
@@ -59,7 +59,7 @@ Returns model metadata, the resolved options and `status`. After a worker panic 
     "num_actions": 38,
     "step_penalty": 0.001,
     "sha256": "85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d",
-    "source_path": "v2r_xp04_nj025_750.safetensors",
+    "source_path": "model.safetensors",
     "backend": "safetensors-rust-gemm"
   },
   "options": {
