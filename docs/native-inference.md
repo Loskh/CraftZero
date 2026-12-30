@@ -88,7 +88,7 @@ python inference/scripts/sign_model.py /path/to/model.safetensors --version <N> 
 
 ### 记录格式
 
-第一行描述引擎：`v`（格式版本 1）、`client`、`time`（UTC）、`model`（文件名）、`sha256`、`abi` 和 `options`（`cz_create_json` 选项，去掉 `model`、`catalog`、`cache_dir` 路径）。之后每行是一次调用，按调用顺序排列：
+第一行描述引擎：`v`（格式版本 1）、`client`、`time`（UTC）、`model`（文件名）、`sha256`、`abi` 和 `options`（`cz_create_json` 选项，去掉 `model`、`catalog`、`cache_dir` 路径、`cache_max_mb` 和未设置的项，这些按默认值重建）。之后每行是一次调用，按调用顺序排列：
 
 ```json
 {"t":397,"req":{"craft_id":"...","recipe":{},"state":{}},"res":{"action":4,"candidates":[]}}
