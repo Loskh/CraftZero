@@ -103,11 +103,11 @@ def train(args):
         ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     )
     out, source = Path(args.name), Path(args.data)
-    verify_data(source)
+    partition = verify_data(source)["partition"]
     old = Path(args.warm) if args.warm else None
     if args.scratch == bool(old):
         raise ValueError("Specify either scratch initialization or a parent checkpoint")
-    model = training_model(old) if old else CraftResNetMLP()
+    model = training_model(old, partition=partition) if old else CraftResNetMLP()
     train_path = source / "train-mix.npz"
     w_anchor_kl = float(getattr(args, "anchor_kl", 0.0))
     w_anchor_val = float(getattr(args, "anchor_val", 0.0))
@@ -141,6 +141,7 @@ def train(args):
         dev_sha=fingerprint(dev_path),
         source_sha=fingerprint(old) if old else None,
         version=version(),
+        partition=partition,
         data_manifest=fingerprint(source / "manifest.json"),
         train=len(tr[0]),
         dev=len(val[0]),

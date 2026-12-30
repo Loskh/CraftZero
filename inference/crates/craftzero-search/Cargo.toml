@@ -6,6 +6,10 @@ edition = "2024"
 [lints]
 workspace = true
 
+[features]
+v6-default = []
+v8-tablefree-default = []
+
 [dependencies]
 craftzero-core = { workspace = true }
 craftzero-nn = { workspace = true }

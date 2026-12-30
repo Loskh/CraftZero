@@ -18,4 +18,5 @@ craftzero-data = { workspace = true, optional = true }
 crate-type = ["cdylib"]
 
 [features]
+long-crafts = ["craftzero-engine/long-crafts"]
 catalog = ["dep:craftzero-data"]

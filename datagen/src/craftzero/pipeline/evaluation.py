@@ -28,10 +28,28 @@ def benchmark_case(row, c):
     )
 
 
-def cases_for(panel, scenarios):
+def with_step_limit(rows, max_steps):
+    """Derive a separate comparison from frozen scenarios, never edit their contexts."""
+    if type(max_steps) is not int or max_steps not in (80, 128):
+        raise ValueError("Expected a step limit of 80 or 128")
+    if any(row["ctx"]["max_steps"] != 80 for row in rows):
+        raise ValueError("Expected the original 80-step scenarios")
+    if max_steps == 80:
+        return rows
+    return [dict(row, ctx=dict(row["ctx"], max_steps=max_steps)) for row in rows]
+
+
+def cases_for(panel, scenarios, *, max_steps=80):
+    return with_step_limit(_frozen_cases(panel, scenarios), max_steps)
+
+
+def _frozen_cases(panel, scenarios):
     if panel == "val_7x":
         return load("data/val7x_cases.json")
     if panel == "test_hard":
+        if scenarios and load(Path(scenarios) / "manifest.json").get("dataset") == "v2":
+            (rows,) = read_cases(Path(scenarios), panel)
+            return [benchmark_case(row, context(row)) for row in rows]
         return load("data/benchmarks/test_hard_v1.json")
     if panel == "history":
         specs = historical_panel("history")
@@ -90,6 +108,25 @@ def measures(case, rows):
     )
 
 
+def era_tags(c):
+    if "era" not in c:
+        return []
+    level = c["era"]
+    names = [
+        f"era_lv{level}",
+        "outfit_" + c["grade"],
+        "era_" + c["equipment"]["basis"],
+        "v1_train_group" if c["v1_train_group"] else "outside_v1_train",
+    ]
+    if c["expert"]:
+        names += ["same_level_expert", f"same_level_expert_lv{level}"]
+    else:
+        names.append("same_level_regular")
+    if "reference_id" in c:
+        names += ["icexiv", "icexiv_expert" if c["expert"] else "icexiv_regular"]
+    return names
+
+
 def tags(c, panel):
     if panel == "test_hard":
         return [c["outfit"]]
@@ -98,13 +135,15 @@ def tags(c, panel):
         return ["historical", axis]
     if "grade" not in c or axis == "eye":
         return [axis]
+    player = "historical_cap" if "era" in c else "leveling_player"
     labels = [
         axis,
         c["goal"],
         c["band"],
         c["gear_type"],
         c["food"],
-        "cap_player" if c["stats"]["level"] == 100 else "leveling_player",
+        "cap_player" if c["stats"]["level"] == 100 else player,
+        *era_tags(c),
     ]
     if c["expert"]:
         labels.append("expert_recipe")
@@ -117,6 +156,44 @@ def tags(c, panel):
         if c["grade"] in ("low", "normal"):
             labels.append("primary")
     return set(labels)
+
+
+def panel_sections(cases, panel, *, full_test=False):
+    """Keep V1 and added configurations visible within the existing V2 panels."""
+    sections = defaultdict(list)
+    v2 = panel in ("val", "test") and any(c["axis"] == "era" for c in cases)
+    if v2 or (panel == "test" and full_test):
+        sections[f"{panel}_all"].extend(cases)
+    for c in cases:
+        for key in sorted(tags(c, panel)):
+            sections[key].append(c)
+        if not v2:
+            continue
+        if c["axis"] != "era":
+            sections["v1_core"].append(c)
+        level = c["stats"]["level"]
+        if level == c["ctx"]["recipe"]["job_level"]:
+            kind = "expert" if c["expert"] else "regular"
+            sections[f"all_same_level_{kind}"].append(c)
+            sections[f"all_same_level_{kind}_lv{level}"].append(c)
+    return sections
+
+
+def era_details(case):
+    if "era" not in case:
+        return {}
+    return dict(
+        era=case["era"],
+        expert=case["expert"],
+        reference_id=case.get("reference_id"),
+        reference_patch=case.get("reference_patch"),
+        gear=case["gear"],
+        equipment_basis=case["equipment"]["basis"],
+        meal=case["meal"],
+        potion=case["potion"],
+        v1_train_group=case["v1_train_group"],
+        **{k: case["stats"][k] for k in ("craftsmanship", "control", "cp", "specialist")},
+    )
 
 
 def aggregate(cases, metrics, hits, group_name):
@@ -158,10 +235,7 @@ def summarize(panel, cases, files, seeds, sims):
     result = []
     detail = []
     by_label = {x["label"]: x for x in cases}
-    sections = defaultdict(list)
-    for c in cases:
-        for name in tags(c, panel):
-            sections[name].append(c)
+    sections = panel_sections(cases, panel)
     section_names = list(sections) if panel == "test_hard" else sorted(sections)
     reference = {}
     for i, (model, path) in enumerate(files):
@@ -195,6 +269,7 @@ def summarize(panel, cases, files, seeds, sims):
                         budget=budget,
                         method="serve" if budget else "net",
                         target_quality=c["ctx"]["target_quality"],
+                        **era_details(c),
                         **summary,
                         **rates(summary),
                         **(paired(hit, reference[key]) if i else {}),
@@ -221,7 +296,7 @@ def summarize(panel, cases, files, seeds, sims):
     return result, detail
 
 
-def run_benchmark(exe, model, cases, path, seeds, sims, threads):
+def run_benchmark(exe, model, cases, path, seeds, sims, threads, serial_lat_seeds=None):
     """Keep a verified result per case so a long run can resume between recipes."""
     if path.is_file():
         return
@@ -253,6 +328,11 @@ def run_benchmark(exe, model, cases, path, seeds, sims, threads):
                         f"0,{sims}",
                         "--threads",
                         str(threads),
+                        *(
+                            ["--serial-lat-seeds", str(serial_lat_seeds)]
+                            if serial_lat_seeds is not None
+                            else []
+                        ),
                         "--jsonl",
                         str(part),
                     ],
@@ -266,7 +346,16 @@ def run_benchmark(exe, model, cases, path, seeds, sims, threads):
 
 
 def evaluate(
-    out, models, panel="val_7x", scenarios=None, sims=512, seeds=None, threads=1, limit=None
+    out,
+    models,
+    panel="val_7x",
+    scenarios=None,
+    sims=512,
+    seeds=None,
+    threads=1,
+    limit=None,
+    serial_lat_seeds=None,
+    max_steps=80,
 ):
     from craftzero.v4.export_weights import export_checkpoint
 
@@ -280,11 +369,12 @@ def evaluate(
         or threads < 0
         or sims <= 0
         or seeds < 1
+        or (serial_lat_seeds is not None and serial_lat_seeds < 0)
         or (limit is not None and limit < 1)
     ):
         raise ValueError("Expected models and positive evaluation budgets")
     models = list(map(str, models))
-    cases = cases_for(panel, scenarios)[:limit]
+    cases = cases_for(panel, scenarios, max_steps=max_steps)[:limit]
     exe = Path("inference/target/release") / (
         "craftzero-bench.exe" if os.name == "nt" else "craftzero-bench"
     )
@@ -299,6 +389,10 @@ def evaluate(
         models=[dict(path=m, sha=sha(m)) for m in models],
         cases=digest(cases),
     )
+    if serial_lat_seeds is not None:
+        cfg["serial_lat_seeds"] = serial_lat_seeds
+    if max_steps != 80:
+        cfg["max_steps"] = max_steps
     save(out / "config.json", cfg, frozen=True)
     save(out / "cases.json", cases, frozen=True)
     files = []
@@ -309,7 +403,7 @@ def evaluate(
             export_checkpoint(Path(name), model, rules_version=VERSION)
         path = out / f"model-{i}.jsonl"
         files.append((name, path))
-        run_benchmark(exe, model, cases, path, seeds, sims, threads)
+        run_benchmark(exe, model, cases, path, seeds, sims, threads, serial_lat_seeds)
     save(out / "results.json", {path.name: sha(path) for _, path in files}, frozen=True)
     summary, detail = summarize(panel, cases, files, seeds, sims)
     save(out / "evaluation.json", dict(config=cfg, summary=summary, cases=detail))

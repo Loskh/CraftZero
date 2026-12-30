@@ -10,7 +10,10 @@ def compiled(folder, rid, n, dev=99, dtype=np.float32):
     for side, ids in [("train", [rid] * n), ("dev", [dev])]:
         np.savez(folder / f"{side}-mix.npz", rid=ids, y=np.arange(len(ids), dtype=dtype))
     files = {p.name: sha(p) for p in folder.glob("*.npz")}
-    save(folder / "manifest.json", dict(version=version(), files=files, raw=folder.name))
+    save(
+        folder / "manifest.json",
+        dict(version=version(), files=files, raw=folder.name, partition="a" * 64),
+    )
     return folder
 
 
@@ -24,6 +27,7 @@ def test_age_weighted_window_static_dev_and_unique_teacher(tmp_path):
 
     counts = run(out)
     assert counts == run(out) == run(tmp_path / "copy")
+    assert verify_data(out)["partition"] == "a" * 64
     assert counts == dict(selfplay_rows=60, per_source=[20, 40], teacher=40, share=0.4, decay=0.5)
     assert sha(out / "dev-mix.npz") == sha(teacher / "dev-mix.npz")
     with np.load(out / "train-mix.npz") as z, np.load(tmp_path / "copy" / "train-mix.npz") as other:
@@ -59,3 +63,16 @@ def test_reject_contaminated_or_invalid_inputs(tmp_path):
     (current / "train-mix.npz").write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="changed"):
         verify_data(current)
+
+
+def test_no_cross_partition_replay_even_if_recipe_ids_are_disjoint(tmp_path):
+    teacher = compiled(tmp_path / "teacher", 1, 60)
+    other = compiled(tmp_path / "other", 2, 20)
+    out = tmp_path / "combined"
+    path = other / "manifest.json"
+    meta = load(path)
+    for key in (None, "1", "g" * 64, "b" * 64):
+        save(path, dict(meta, partition=key))
+        with pytest.raises(ValueError, match="partition"):
+            mix([other], teacher, out)
+        assert not out.exists()

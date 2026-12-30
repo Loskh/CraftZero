@@ -6,6 +6,9 @@ edition = "2024"
 [lints]
 workspace = true
 
+[features]
+long-crafts = []
+
 [dependencies]
 craftzero-core = { workspace = true }
 craftzero-search = { workspace = true }

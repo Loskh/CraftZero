@@ -4,10 +4,9 @@ Python PyTorch training, iterative cycle orchestration, and pure-Python `safeten
 
 Shares the `craftzero` / `craftzero.v4` PEP 420 namespace package with `../datagen/`.
 
-Start from the public repository root with `uv run craftzero run --config configs/smoke.yaml`. See the [training guide](../docs/training-en.md) for configuration and resuming an interrupted run.
+Start from the public repository root by following the [minimal reproduction guide](../docs/reproduce-en.md) and [`configs/champion_v2.yaml`](../configs/champion_v2.yaml) (or [`configs/champion_v2_smoke.yaml`](../configs/champion_v2_smoke.yaml) for a quick smoke check).
 
-- `craftzero.model`: Canonical 131-dim `cz-v4.1` (`kind=C`) encoder, `CraftResNetMLP` (decomposed value heads), and `masked_softmax`.
-- `craftzero.v4.losses`: Decomposed policy/completion/remaining-steps/quality-ratio training losses.
-- `craftzero.v4.train`: PyTorch training loop with checkpoint fingerprinting.
-- `craftzero.v4.cycle`: Runs explicitly configured stages and waits for external checkpoint decisions.
-- `export_weights.py`: Standalone `.pt` → `.safetensors` fp32 exporter (strips optimizer state, embeds SHA-256 & metadata, verifies bit-for-bit parity).
+- `craftzero.rl` (in `../datagen/`): Primary `cz-policy-v2` 128-step online PPO + PPG ExIt trainer and exporter (`learn-policy`, `export-policy`).
+- `craftzero.model`: Legacy `cz-v4.1` (`kind=C`) encoder, `CraftResNetMLP`, and `masked_softmax` (retained for compatibility tests and historical V1 baseline loading).
+- `craftzero.v4.losses`, `craftzero.v4.train`, `craftzero.v4.cycle`: Legacy V1 supervised/cycle training modules and `prepare`/`scenarios` orchestration.
+- `craftzero.v4.export_weights`: Standalone `.pt` → `.safetensors` fp32 exporter (strips optimizer state, embeds SHA-256 & metadata, verifies bit-for-bit parity).

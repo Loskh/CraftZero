@@ -6,6 +6,10 @@ edition = "2024"
 [lints]
 workspace = true
 
+[features]
+v6-default = ["craftzero-search/v6-default"]
+v8-tablefree-default = ["craftzero-search/v8-tablefree-default"]
+
 [dependencies]
 craftzero-core = { workspace = true }
 craftzero-nn = { workspace = true }
@@ -16,3 +20,7 @@ rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
+
+[lib]
+name = "craftzero_env"
+crate-type = ["cdylib"]

@@ -33,7 +33,16 @@ struct StepLbSolverContext<'alloc> {
     largest_progress_increase: u16,
 }
 
+// Keep the precomputed table in place for inference. Search can extend its own
+// table without copying the initial map or changing a later seed's features.
+struct InitialTable<'alloc> {
+    states: SolvedStates<'alloc>,
+    budget: Option<u8>,
+    root: Option<SimulationState>,
+}
+
 pub struct StepLbSolver<'alloc> {
+    initial: Option<InitialTable<'alloc>>,
     context: StepLbSolverContext<'alloc>,
     solved_states: SolvedStates<'alloc>,
     precomputed_budget: Option<u8>,
@@ -43,6 +52,7 @@ pub struct StepLbSolver<'alloc> {
 pub struct StepLbSolverShard<'main, 'alloc> {
     context: &'main StepLbSolverContext<'alloc>,
     shared_states: &'main SolvedStates<'alloc>,
+    initial: Option<&'main InitialTable<'alloc>>,
 }
 
 impl<'alloc> StepLbSolver<'alloc> {
@@ -77,31 +87,63 @@ impl<'alloc> StepLbSolver<'alloc> {
                     &settings.simulator_settings,
                 ),
             },
+            initial: None,
             solved_states: SolvedStates::default(),
             precomputed_budget: None,
             precomputed_root: None,
         }
     }
 
+    /// Called once after either precomputation or disk loading, even when
+    /// no quality solution was found and the initial table is empty.
+    pub(crate) fn freeze_for_inference(&mut self) {
+        assert!(self.initial.is_none());
+        self.initial = Some(InitialTable {
+            states: std::mem::take(&mut self.solved_states),
+            budget: self.precomputed_budget,
+            root: self.precomputed_root,
+        });
+    }
+
+    pub(crate) fn inference_shard(&self) -> StepLbSolverShard<'_, 'alloc> {
+        let initial = self
+            .initial
+            .as_ref()
+            .expect("persistent solver not initialized");
+        StepLbSolverShard {
+            context: &self.context,
+            shared_states: &initial.states,
+            initial: None,
+        }
+    }
+
     pub fn save_cache<W: std::io::Write>(&self, w: &mut W) -> std::io::Result<()> {
         use crate::cache_io::*;
-        write_opt_u8(w, self.precomputed_budget)?;
-        write_opt_sim_state(w, self.precomputed_root)?;
-        let len = u32::try_from(self.solved_states.len())
-            .map_err(|_| invalid_data("slb states overflow"))?;
+        // A snapshot saved after probes must have the same inference view as
+        // the cold solver, including the original precomputation metadata.
+        let states = if let Some(initial) = &self.initial {
+            write_opt_u8(w, initial.budget)?;
+            write_opt_sim_state(w, initial.root)?;
+            &initial.states
+        } else {
+            write_opt_u8(w, self.precomputed_budget)?;
+            write_opt_sim_state(w, self.precomputed_root)?;
+            &self.solved_states
+        };
+        let len = u32::try_from(states.len()).map_err(|_| invalid_data("slb states overflow"))?;
         write_u32(w, len)?;
-        if self.solved_states.is_empty() {
+        if states.is_empty() {
             return Ok(());
         }
 
         let mut max_p = 0u16;
-        for pf in self.solved_states.values() {
+        for pf in states.values() {
             if let Some(last) = pf.as_slice().last() {
                 max_p = max_p.max(last.progress);
             }
         }
         let mut seen_p = vec![false; usize::from(max_p) + 1];
-        for pf in self.solved_states.values() {
+        for pf in states.values() {
             for &pv in pf.as_slice() {
                 seen_p[usize::from(pv.progress)] = true;
             }
@@ -116,8 +158,7 @@ impl<'alloc> StepLbSolver<'alloc> {
         }
         write_u16_dict(w, &idx_to_prog)?;
 
-        let mut entries: Vec<(&ReducedState, &&'alloc ParetoFront)> =
-            self.solved_states.iter().collect();
+        let mut entries: Vec<(&ReducedState, &&'alloc ParetoFront)> = states.iter().collect();
         entries.sort_unstable_by_key(|(st, _)| {
             (st.steps_budget.get(), st.durability, st.effects.into_bits())
         });
@@ -150,6 +191,7 @@ impl<'alloc> StepLbSolver<'alloc> {
         if len > 10_000_000 {
             return Err(invalid_data("implausible slb states len"));
         }
+        self.initial = None;
         self.solved_states.clear();
         if len == 0 {
             return Ok(());
@@ -185,6 +227,7 @@ impl<'alloc> StepLbSolver<'alloc> {
         StepLbSolverShard {
             context: &self.context,
             shared_states: &self.solved_states,
+            initial: self.initial.as_ref(),
         }
     }
 
@@ -324,13 +367,16 @@ impl<'alloc> StepLbSolver<'alloc> {
             state.effects.set_muscle_memory(0);
         }
         let reduced_state = ReducedState::from_state(state, step_budget);
-        let pareto_front = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
+        let pareto_front = if let Some(solution) =
+            lookup(&self.solved_states, self.initial.as_ref(), &reduced_state)
+        {
             solution
         } else {
             solve_state_parallel(
                 reduced_state,
                 &self.context,
                 &mut self.solved_states,
+                self.initial.as_ref(),
                 deadline,
             )?
         };
@@ -342,10 +388,14 @@ impl<'alloc> StepLbSolver<'alloc> {
     }
 
     pub fn runtime_stats(&self) -> StepLbSolverStats {
-        StepLbSolverStats {
-            states: self.solved_states.len(),
-            values: self.solved_states.values().map(|value| value.len()).sum(),
+        let mut stats = StepLbSolverStats::default();
+        for states in
+            std::iter::once(&self.solved_states).chain(self.initial.as_ref().map(|i| &i.states))
+        {
+            stats.states += states.len();
+            stats.values += states.values().map(|value| value.len()).sum::<usize>();
         }
+        stats
     }
 }
 
@@ -576,16 +626,17 @@ impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
         let mut step_budget = NonZeroU8::try_from(std::cmp::max(hint, trivial_lb.max(1))).unwrap();
         loop {
             let reduced_state = ReducedState::from_state(state, step_budget);
-            let pareto_front = if let Some(pf) = self.shared_states.get(&reduced_state) {
-                pf
-            } else if let Some(relaxed) =
-                relax_for_lookup(state, &self.context.settings, step_budget)
-                && let Some(pf) = self.shared_states.get(&relaxed)
-            {
-                pf
-            } else {
-                return Ok(std::cmp::max(step_budget.get(), trivial_lb));
-            };
+            let pareto_front =
+                if let Some(pf) = lookup(self.shared_states, self.initial, &reduced_state) {
+                    pf
+                } else if let Some(relaxed) =
+                    relax_for_lookup(state, &self.context.settings, step_budget)
+                    && let Some(pf) = lookup(self.shared_states, self.initial, &relaxed)
+                {
+                    pf
+                } else {
+                    return Ok(std::cmp::max(step_budget.get(), trivial_lb));
+                };
             let idx = pareto_front.partition_point(|value| value.progress < required_progress);
             let quality_ub = pareto_front
                 .get(idx)
@@ -821,14 +872,27 @@ fn construct_solution<'alloc>(
         })
 }
 
+#[inline]
+fn lookup<'alloc>(
+    working: &SolvedStates<'alloc>,
+    initial: Option<&InitialTable<'alloc>>,
+    key: &ReducedState,
+) -> Option<&'alloc ParetoFront> {
+    working
+        .get(key)
+        .or_else(|| initial?.states.get(key))
+        .copied()
+}
+
 fn solve_state_parallel<'alloc>(
     seed_state: ReducedState,
     context: &StepLbSolverContext<'alloc>,
     solved_states: &mut SolvedStates<'alloc>,
+    initial: Option<&InitialTable<'alloc>>,
     deadline: Option<Instant>,
 ) -> Result<&'alloc ParetoFront, SolverException> {
     let unsolved_states = {
-        let has_solution = |state| solved_states.contains_key(&state);
+        let has_solution = |state| lookup(solved_states, initial, &state).is_some();
         discover_unsolved_states_parallel(
             seed_state,
             &context.settings,
@@ -853,7 +917,7 @@ fn solve_state_parallel<'alloc>(
         }
         let current_batch = &unsolved_states[idx_begin..idx_end];
         let current_batch_solutions = {
-            let get_solution = |state| solved_states.get(&state).copied();
+            let get_solution = |state| lookup(solved_states, initial, &state);
             current_batch
                 .par_iter()
                 .map_init(

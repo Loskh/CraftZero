@@ -570,7 +570,7 @@ type FaRecKey = (SimState, usize, i32);
 
 /// Persistent on-disk cache for precomputed `PersistentSolver` tables.
 ///
-/// Keyed strictly by `SHA-256("CZSC0003" || SolverSettings || extra_cp_headroom || disable_iq_lut)`,
+/// Keyed strictly by `SHA-256("CZSC0004" || SolverSettings || extra_cp_headroom || disable_iq_lut)`,
 /// never by recipe name, so gear/food/target changes never collide and equivalent recipes share entries.
 #[derive(Debug, Clone)]
 pub struct SolverDiskCache {
@@ -602,7 +602,7 @@ impl SolverDiskCache {
         disable_iq_quality_lut: bool,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"CZSC0003");
+        h.update(raphael_solver::CACHE_MAGIC);
         let s = settings.simulator_settings;
         h.update(s.max_cp.to_le_bytes());
         h.update(s.max_durability.to_le_bytes());

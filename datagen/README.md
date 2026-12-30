@@ -1,6 +1,6 @@
 # CraftZero data generation
 
-Run `uv run craftzero prepare --out runs/bootstrap` from the repository root to compile the Rust FFI solver and benchmark. The uv workspace installs both halves of the shared Python namespace. See the [training guide](../docs/training-en.md) for offline inputs, scenario generation and replay verification.
+Run `uv run craftzero prepare --out runs/bootstrap` from the repository root to compile the Rust FFI solver and benchmark. The uv workspace installs both halves of the shared Python namespace. See the [minimal reproduction guide](../docs/reproduce-en.md) and [V2 dataset guide](../docs/dataset-v2-en.md) for offline inputs, scenario generation, online PPO+ExIt training, and replay verification.
 
 - `craftzero.pipeline` builds real equipment combinations, verifies artifact provenance and produces paired Rust reports.
 - `craftzero.sim`: FFXIV 7.x crafting simulator, rules (`7.x-20261226.1`), condition distributions, and player gear profiles.

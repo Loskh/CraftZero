@@ -136,7 +136,17 @@ impl Arena {
 
     #[inline]
     pub fn recompute_chance(&mut self, c_id: ChanceId, fallback: f64) {
-        let (weighted_val, has_any) = {
+        self.backup_chance(c_id, fallback, None);
+    }
+
+    #[inline]
+    pub(crate) fn backup_chance(
+        &mut self,
+        c_id: ChanceId,
+        fallback: f64,
+        unseen: Option<&dyn Fn(&SimState) -> f64>,
+    ) {
+        let weighted_val = {
             let ch = &self.chances[c_id];
             if let (Some(groups), Some(g_probs)) = (ch.outcome_groups.as_ref(), ch.group_probs) {
                 let mut g_wsum = [0.0_f64; 2];
@@ -158,12 +168,21 @@ impl Arena {
                     if g_psum[g] > 0.0 {
                         total_val += g_probs[g] * (g_wsum[g] / g_psum[g]);
                         total_gp += g_probs[g];
+                    } else if let Some(estimate) = unseen {
+                        // Outcome probabilities already include the branch probability.
+                        // Keep the original condition weights within each observed branch.
+                        for ((prob, state), &branch) in ch.outcomes.iter().zip(groups) {
+                            if usize::from(branch) == g {
+                                total_val += prob * estimate(state);
+                            }
+                        }
+                        total_gp += g_probs[g];
                     }
                 }
                 if total_gp > 0.0 {
-                    (total_val / total_gp, true)
+                    total_val / total_gp
                 } else {
-                    (fallback, false)
+                    fallback
                 }
             } else {
                 let mut wsum = 0.0_f64;
@@ -178,19 +197,19 @@ impl Arena {
                         }
                     }
                 }
-                if psum > 0.0 {
-                    (wsum / psum, true)
-                } else {
-                    (fallback, false)
-                }
+                if psum > 0.0 { wsum / psum } else { fallback }
             }
         };
-        let _ = has_any;
         self.chances[c_id].expected_value = weighted_val;
     }
 
     #[inline]
     pub fn recompute_decision(&mut self, d_id: DecId) {
+        self.backup_decision(d_id, false);
+    }
+
+    #[inline]
+    pub(crate) fn backup_decision(&mut self, d_id: DecId, mean_backup: bool) {
         if self.decisions[d_id].terminal {
             return;
         }
@@ -218,7 +237,9 @@ impl Arena {
         node.visit_count = v_cnt;
         if visited_actions > 0 {
             let mean_q = v_sum / f64::from(v_cnt);
-            if num_legal > 0 && visited_actions >= num_legal {
+            if mean_backup {
+                node.bellman_value = mean_q;
+            } else if num_legal > 0 && visited_actions >= num_legal {
                 node.bellman_value = best_q;
             } else {
                 node.bellman_value = best_q.max(mean_q);
@@ -226,5 +247,61 @@ impl Arena {
         } else {
             node.bellman_value = raw_v;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserve_branch_mass_until_both_outcomes_are_visited() {
+        let mut arena = Arena::default();
+        let st = SimState::default();
+        let id = arena.alloc_chance(ChanceNode::new(
+            Action::RapidSynthesis,
+            vec![(0.5, st), (0.4, st), (0.1, st)],
+            Some(vec![0, 1, 1]),
+            Some([0.5, 0.5]),
+            0.3,
+        ));
+        let win = arena.alloc_decision(st);
+        let fail = arena.alloc_decision(st);
+        for (i, value) in [(win, 1.), (fail, 0.1)] {
+            let child = &mut arena.decisions[i];
+            child.visit_count = 1;
+            child.value_sum = value;
+        }
+        arena.chances[id].children[0] = Some(win);
+        arena.recompute_chance(id, 1.);
+        assert_eq!(arena.chances[id].expected_value, 1.);
+        arena.backup_chance(id, 1., Some(&|_| 0.3));
+        assert!((arena.chances[id].expected_value - 0.65).abs() < 1e-10);
+        arena.backup_chance(id, 1., Some(&|_| 0.));
+        assert_eq!(arena.chances[id].expected_value, 0.5);
+        arena.chances[id].children[1] = Some(fail);
+        arena.backup_chance(id, 0.1, Some(&|_| panic!("Both branches already visited")));
+        assert!((arena.chances[id].expected_value - 0.55).abs() < 1e-10);
+        arena.recompute_chance(id, 0.1);
+        assert!((arena.chances[id].expected_value - 0.55).abs() < 1e-10);
+    }
+
+    #[test]
+    fn visit_weighted_backup_does_not_change_visit_counts() {
+        let mut arena = Arena::default();
+        let d = arena.alloc_decision(SimState::default());
+        arena.decisions[d].raw_value = 0.5;
+        arena.decisions[d].num_legal_actions = 2;
+        for (act, visits, value) in [(Action::BasicTouch, 1, 1.), (Action::BasicSynthesis, 3, 0.)] {
+            let c = arena.alloc_chance(ChanceNode::new(act, vec![], None, None, value));
+            arena.chances[c].visit_count = visits;
+            arena.decisions[d].children.insert(act, c);
+        }
+        arena.recompute_decision(d);
+        assert_eq!(arena.decisions[d].q_value(), 1.);
+        assert_eq!(arena.decisions[d].visit_count, 5);
+        arena.backup_decision(d, true);
+        assert_eq!(arena.decisions[d].q_value(), 0.3);
+        assert_eq!(arena.decisions[d].visit_count, 5);
     }
 }

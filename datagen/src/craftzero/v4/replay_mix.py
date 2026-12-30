@@ -84,6 +84,9 @@ def combine_window(sources, teacher, dev, dest, share, decay, seed):
 
 def mix(sources, teacher, out, share=0.3, decay=0.75, seed=2026):
     manifests = [verify_data(folder) for folder in [*sources, teacher]]
+    partition = manifests[-1]["partition"]
+    if any(m["partition"] != partition for m in manifests):
+        raise ValueError("Cannot mix different recipe partitions")
     refs = [sha(folder / "manifest.json") for folder in [*sources, teacher]]
     if len(set(refs)) != len(refs) or any("raw" not in m for m in manifests):
         raise ValueError("Expected distinct, unmixed sources")
@@ -92,7 +95,7 @@ def mix(sources, teacher, out, share=0.3, decay=0.75, seed=2026):
     save(out / "source.json", config, frozen=True)
     if (out / "manifest.json").exists():
         existing = verify_data(out)
-        if existing["inputs"] != config:
+        if existing["inputs"] != config or existing["partition"] != partition:
             raise ValueError("Replay inputs changed")
         return existing["counts"]
     counts = combine_window(
@@ -109,6 +112,7 @@ def mix(sources, teacher, out, share=0.3, decay=0.75, seed=2026):
         out / "manifest.json",
         dict(
             version=version(),
+            partition=partition,
             files={k: sha(out / k) for k in ("train-mix.npz", "dev-mix.npz")},
             inputs=config,
             counts=counts,

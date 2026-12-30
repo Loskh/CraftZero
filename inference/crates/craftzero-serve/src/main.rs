@@ -11,7 +11,7 @@ use clap::Parser;
 use craftzero_core::{RULES_VERSION, SolverDiskCache};
 use craftzero_data::RaphaelCatalog;
 use craftzero_nn::{NeuralBackend, SafetensorsMlp};
-use craftzero_search::InferenceEngine;
+use craftzero_search::{InferenceEngine, SearchTuning};
 
 use crate::logger::JsonlLogger;
 use crate::protocol::{HealthModelInfo, HealthServerInfo};
@@ -63,6 +63,51 @@ struct Args {
     /// Disable JSONL logging completely
     #[arg(long)]
     no_log: bool,
+
+    /// Disable Raphael DP solver tables (~110 MiB RAM, ~1 ms recipe prep) and use the deterministic table-free handoff controller
+    #[arg(long)]
+    table_free: bool,
+
+    /// Deterministic outcome budget per probe in --table-free mode
+    #[arg(long, default_value_t = 200_000, value_parser = clap::value_parser!(u64).range(1_000..=2_000_000))]
+    table_free_nodes: u64,
+
+    /// Per-decision simulation cap when the root prior is >= 0.85 and value >= 0.96
+    #[arg(long)]
+    confident_budget: Option<usize>,
+
+    /// Count the visits of a reused search tree toward the simulation budget
+    #[arg(long)]
+    reuse_counts_toward_budget: bool,
+
+    /// Enable gated prior-collapse escape on uncertain roots (raw p_success < 0.75: temp=1.6, fpu=0.05, k=24)
+    #[arg(long)]
+    uncertain_escape: bool,
+
+    /// Also apply --confident-budget when root raw p_success <= threshold (skips wasted sims on lost positions)
+    #[arg(long)]
+    low_value_threshold: Option<f32>,
+}
+
+/// The build's serving preset plus the optional budget controls.
+fn search_tuning(args: &Args) -> SearchTuning {
+    let mut tuning = SearchTuning::for_serve();
+    if let Some(cap) = args.confident_budget {
+        tuning.confident_budget = Some(cap);
+        tuning.confident_prior = 0.85;
+        tuning.confident_value = 0.96;
+    }
+    if let Some(lo) = args.low_value_threshold {
+        tuning.low_value_threshold = Some(lo);
+    }
+    if args.uncertain_escape {
+        tuning.uncertain_root_threshold = Some(0.75);
+        tuning.interior_prior_temp = Some(1.6);
+        tuning.fpu_reduction = Some(0.05);
+        tuning.gumbel_max_considered = Some(24);
+    }
+    tuning.reuse_counts_toward_budget = args.reuse_counts_toward_budget;
+    tuning
 }
 
 fn exe_dir() -> Option<PathBuf> {
@@ -117,6 +162,8 @@ fn load_catalog(explicit: Option<PathBuf>) -> Result<(RaphaelCatalog, String)> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    let tuning = search_tuning(&args);
+    tuning.validate().map_err(anyhow::Error::msg)?;
     let model_path = resolve_model_path(args.model)?;
     let (catalog, catalog_source) = load_catalog(args.catalog)?;
     let catalog_recipes = catalog.recipes.len();
@@ -126,7 +173,7 @@ async fn main() -> Result<()> {
     let mi = mlp.model_info().clone();
     let backend: Arc<dyn NeuralBackend> = Arc::new(mlp);
 
-    let disk_cache = if args.no_cache {
+    let disk_cache = if args.no_cache || args.table_free {
         None
     } else {
         let dir = args.cache_dir.unwrap_or_else(|| {
@@ -141,12 +188,10 @@ async fn main() -> Result<()> {
         .as_ref()
         .map(|c| c.dir.to_string_lossy().into_owned());
 
-    let engine = InferenceEngine::new_with_cache(
-        Arc::clone(&backend),
-        args.sims,
-        args.threads,
-        disk_cache,
-    );
+    let engine =
+        InferenceEngine::new_with_cache(Arc::clone(&backend), args.sims, args.threads, disk_cache)
+            .with_table_free(args.table_free, args.table_free_nodes)
+            .with_search_tuning(tuning);
     let logger = JsonlLogger::new((!args.no_log).then_some(args.log_dir));
 
     let health_model = HealthModelInfo {
@@ -183,8 +228,16 @@ async fn main() -> Result<()> {
     let addr: SocketAddr = format!("{}:{}", args.host, args.port)
         .parse()
         .context("invalid listen host:port")?;
+    let solver_mode = if args.table_free {
+        format!(
+            "table-free (no Raphael DP tables, {} nodes per probe)",
+            args.table_free_nodes
+        )
+    } else {
+        "Raphael DP tables".to_string()
+    };
     println!(
-        "CraftZero Inference Server v1 listening on http://{addr}\n  model:   {} ({}, sha256={:.12}...)\n  catalog: {} ({catalog_recipes} recipes)\n  cache:   {}\n  sims:    {} (oracle threads: {})",
+        "CraftZero Inference Server v1 listening on http://{addr}\n  model:   {} ({}, sha256={:.12}...)\n  catalog: {} ({catalog_recipes} recipes)\n  solver:  {solver_mode}\n  cache:   {}\n  sims:    {} (oracle threads: {})",
         mi.model_name,
         mi.backend,
         mi.sha256,

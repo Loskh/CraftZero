@@ -8,6 +8,28 @@ import re
 import subprocess
 
 
+def is_compatible(metadata):
+    """Whether the Safetensors metadata describes a model the runtime can load."""
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("rules_version"), str):
+        return False
+
+    def within(key, low, high):
+        value = metadata.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,4}", value):
+            return False
+        return low <= int(value) <= high
+
+    schema = metadata.get("schema")
+    layout = tuple(metadata.get(key) for key in ("encoder", "input_dim", "num_actions"))
+    if schema == "cz-v4.1":
+        return layout == ("C", "131", "38") and metadata.get("value_mode") == "decomposed"
+    if schema == "cz-policy-v2":
+        # Ranges match the Rust loader in craftzero-nn.
+        return (layout == ("policy128_v2", "128", "38") and within("value_hidden", 1, 2048)
+                and within("hidden_dim", 1, 4096) and within("num_blocks", 0, 64))
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weights", type=Path)
@@ -20,10 +42,11 @@ def main():
     data = args.weights.read_bytes()
     if not 0 < len(data) <= 64 * 1024 * 1024 or not 44 <= args.version <= 2147483647:
         parser.error("Invalid model size or version")
-    header = json.loads(data[8:8 + int.from_bytes(data[:8], 'little')])
-    metadata = header["__metadata__"]
-    if (metadata["schema"], metadata["encoder"], metadata["input_dim"], metadata["num_actions"],
-        metadata["value_mode"]) != ("cz-v4.1", "C", "131", "38", "decomposed"):
+    try:
+        metadata = json.loads(data[8:8 + int.from_bytes(data[:8], 'little')])["__metadata__"]
+    except (ValueError, KeyError, TypeError):
+        parser.error("Invalid Safetensors header")
+    if not is_compatible(metadata):
         parser.error("Incompatible model")
     manifest = dict(version=args.version, filename=args.weights.name, size=len(data),
                     sha256=hashlib.sha256(data).hexdigest(), schema=metadata["schema"],

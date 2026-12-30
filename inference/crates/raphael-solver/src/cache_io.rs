@@ -4,7 +4,7 @@ use raphael_sim::{ActionMask, Effects, Settings, SimulationState};
 
 use crate::SolverSettings;
 
-pub const CACHE_MAGIC: &[u8; 8] = b"CZSC0003";
+pub const CACHE_MAGIC: &[u8; 8] = b"CZSC0004";
 pub const CACHE_ZSTD_LEVEL: i32 = 1;
 pub const MAX_CACHE_BLOCK_BYTES: usize = 256 * 1024 * 1024;
 

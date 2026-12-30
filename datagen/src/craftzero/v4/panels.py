@@ -102,7 +102,7 @@ def pool(side):
 def gear(i, tier, specialist):
     from craftzero.pipeline.gear import options
 
-    candidates = [x[0] for x in options(i, 100)]
+    candidates = [x[0] for x in options(i, 100, "v1")]
     matching = [x for x in candidates if x.specialist == specialist]
     ranked = sorted(matching or candidates, key=lambda x: x.craftsmanship + x.control + 5 * x.cp)
     if not ranked:

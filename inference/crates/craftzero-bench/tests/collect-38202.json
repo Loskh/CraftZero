@@ -1,0 +1,103 @@
+{
+  "label": "train-003712",
+  "axis": "train",
+  "rid": 38202,
+  "ratio": 0.5,
+  "miracle": "off",
+  "ctx": {
+    "active_conditions": [
+      [
+        0,
+        0.28
+      ],
+      [
+        1,
+        0.12
+      ],
+      [
+        5,
+        0.15
+      ],
+      [
+        6,
+        0.1
+      ],
+      [
+        7,
+        0.15
+      ],
+      [
+        8,
+        0.1
+      ],
+      [
+        9,
+        0.1
+      ]
+    ],
+    "base_progress": 277,
+    "base_quality": 261,
+    "decision_delay": 0.4,
+    "max_steps": 80,
+    "recipe": {
+      "condition_note": "Auxesia Mastery II (Steady Hand)",
+      "condition_probs": [
+        0.28,
+        0.12,
+        0.0,
+        0.0,
+        0.0,
+        0.15,
+        0.1,
+        0.15,
+        0.1,
+        0.1,
+        0.0
+      ],
+      "condition_samples": null,
+      "condition_source": "community:8",
+      "condition_version": "7.x-20261226.1/base",
+      "conditions_flag": 995,
+      "durability": 45,
+      "force_normal": false,
+      "is_expert": true,
+      "job_level": 100,
+      "name": "raphael_38202",
+      "progress": 6900,
+      "progress_divider": 170,
+      "progress_modifier": 90,
+      "quality": 22100,
+      "quality_divider": 150,
+      "quality_modifier": 75,
+      "recipe_id": 38202,
+      "rlvl": 774,
+      "stellar_steady_hand_charges": 4
+    },
+    "starting_quality": 0,
+    "stats": {
+      "control": 4710,
+      "cp": 558,
+      "craftsmanship": 5212,
+      "delineations": 3,
+      "level": 100,
+      "manipulation": true,
+      "specialist": false,
+      "splendorous_buff": false
+    },
+    "target_quality": 11050
+  },
+  "env_condition_probs": [
+    0.28,
+    0.12,
+    0.0,
+    0.0,
+    0.0,
+    0.15,
+    0.1,
+    0.15,
+    0.1,
+    0.1,
+    0.0
+  ],
+  "env_force_normal": false
+}

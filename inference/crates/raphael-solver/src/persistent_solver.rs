@@ -116,6 +116,7 @@ impl PersistentSolver {
         if initial_qub >= solver.settings.max_quality() {
             solver.step_lb_solver.precompute()?;
         }
+        solver.step_lb_solver.freeze_for_inference();
         solver.precompute_slb_us = t_slb.elapsed().as_micros() as u64;
         solver.precompute_total_us = total_t0.elapsed().as_micros() as u64;
 
@@ -207,6 +208,7 @@ impl PersistentSolver {
             .step_lb_solver
             .load_cache(&mut dec)
             .map_err(|e| format!("failed to load slb cache: {e}"))?;
+        solver.step_lb_solver.freeze_for_inference();
         solver.precompute_slb_us = t_s.elapsed().as_micros() as u64;
         solver.precompute_total_us = t0.elapsed().as_micros() as u64;
         Ok(solver)
@@ -240,8 +242,9 @@ impl PersistentSolver {
         Ok(val)
     }
 
+    /// Stable across probes, exact queries and concurrent games sharing this solver.
     pub fn step_lower_bound_readonly(&self, state: SimulationState) -> Result<u8, SolverException> {
-        let shard = self.step_lb_solver.create_shard();
+        let shard = self.step_lb_solver.inference_shard();
         shard.step_lower_bound(state, 0)
     }
 
@@ -331,6 +334,14 @@ mod tests {
             .expect("solve from loaded cache");
         assert!(sol.optimal);
         assert!(!sol.actions.is_empty());
+
+        assert_eq!(
+            fresh.step_lower_bound_readonly(init).unwrap(),
+            loaded.step_lower_bound_readonly(init).unwrap()
+        );
+        let mut old = buf.clone();
+        old[..8].copy_from_slice(b"CZSC0003");
+        assert!(PersistentSolver::load_from_reader(settings, 0, true, old.as_slice()).is_err());
 
         // Verify truncated/corrupted buffers fail cleanly without panicking.
         assert!(

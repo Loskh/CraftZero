@@ -1,4 +1,5 @@
 mod cache_io;
+pub use cache_io::CACHE_MAGIC;
 mod actions;
 
 mod finish_solver;

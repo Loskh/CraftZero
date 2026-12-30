@@ -134,13 +134,14 @@ impl Handle {
         {
             return Err("unsupported recipe, stats or state range".into());
         }
-        let ctx = build_resolved_context(
+        let mut ctx = build_resolved_context(
             &info,
             &recipe,
             (&req.stats).into(),
             req.starting_quality,
             req.target_quality,
         );
+        ctx.max_steps = craftzero_engine::SERVE_MAX_STEPS;
         let out = advise(&self.engine, &ctx, req)?;
         Ok(response(
             &ctx,

@@ -6,6 +6,11 @@ edition = "2024"
 [lints]
 workspace = true
 
+[features]
+long-crafts = ["craftzero-engine/long-crafts"]
+v6-default = ["craftzero-search/v6-default"]
+v8-tablefree-default = ["craftzero-search/v8-tablefree-default"]
+
 [dependencies]
 craftzero-data = { workspace = true, features = ["embedded"] }
 craftzero-engine = { workspace = true }

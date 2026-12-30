@@ -113,10 +113,18 @@ def combinations(job, level):
 
 
 @lru_cache(maxsize=256)
-def options(rid, level):
-    return tuple(
+def options(rid, level, dataset="v2"):
+    """All eligible options. V1 sampling explicitly retains its original gear pool."""
+    if dataset not in ("v1", "v2"):
+        raise ValueError(f"Unknown equipment dataset {dataset}")
+    original = tuple(
         x for x in combinations(catalog().recipes[rid].job_id, level) if eligible(rid, x[0])
     )
+    if dataset == "v1":
+        return original
+    from .era_gear import options as era_options
+
+    return original + era_options(rid, level)
 
 
 def pick(rng, choices, weights):
@@ -126,7 +134,8 @@ def pick(rng, choices, weights):
 
 
 def sample(rng, choices):
-    for field, weights in [(1, {**RULES["gear"], "leveling": 1}), (3, RULES["food"])]:
+    gear_weights = {**RULES["gear"], "leveling": 1, "era_bis": 5, "overmeld": 5, "unmelded": 10}
+    for field, weights in [(1, gear_weights), (3, RULES["food"])]:
         value = pick(rng, sorted({x[field] for x in choices}), weights)
         choices = [x for x in choices if x[field] == value]
     spec = rng.random() < RULES["specialist"]
@@ -145,7 +154,7 @@ def comparison_gear(ranked):
             kind not in {"scrip", "mixed", "safe_slots"},
             ("none", "meal", "both").index(food),
             stats.specialist,
-            ("scrip", "safe_slots", "mixed", "budget", "high").index(kind),
+            ("scrip", "safe_slots", "mixed", "budget", "high", "era_bis").index(kind),
         )
 
     return [ranked[low], min(ranked[low + 1 : -1], key=priority), ranked[-1]]

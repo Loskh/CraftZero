@@ -130,3 +130,69 @@ fn consistency(max_durability: u16, allowed_actions: ActionMask) {
     };
     check_consistency(solver_settings);
 }
+
+#[test]
+fn inference_ignores_new_states_but_search_and_cache_use_their_own_tables() {
+    // A single basic synthesis completes progress, but cannot meet the quality target.
+    let settings = SolverSettings {
+        simulator_settings: Settings {
+            max_progress: 9,
+            max_quality: 38,
+            max_durability: 60,
+            max_cp: 180,
+            base_progress: 9,
+            base_quality: 38,
+            job_level: 5,
+            allowed_actions: ActionMask::regular(),
+            adversarial: false,
+            backload_progress: false,
+            stellar_steady_hand_charges: 0,
+        },
+        allow_non_max_quality_solutions: true,
+    };
+    let allocator = BumpPool::default();
+    let new_solver = || StepLbSolver::new(settings, AtomicFlag::default(), &allocator);
+    let state = SimulationState::new(&settings.simulator_settings);
+    for precompute in [false, true] {
+        let mut solver = new_solver();
+        if precompute {
+            solver.precompute().unwrap();
+        }
+        let before = solver.create_shard().step_lower_bound(state, 0).unwrap();
+        let initial_count = solver.runtime_stats().states;
+        assert_eq!(initial_count > 0, precompute);
+        solver.freeze_for_inference();
+        let exact = solver.step_lower_bound(state, 0).unwrap();
+        assert_eq!(
+            solver.create_shard().step_lower_bound(state, 0).unwrap(),
+            exact
+        );
+        assert_eq!(
+            solver.inference_shard().step_lower_bound(state, 0).unwrap(),
+            before
+        );
+        if precompute {
+            assert_eq!(before, exact);
+            assert_eq!(solver.runtime_stats().states, initial_count);
+        } else {
+            assert!(before < exact);
+            assert!(solver.runtime_stats().states > initial_count);
+        }
+
+        // Serializing after a probe must not promote its answers to inference inputs.
+        let mut bytes = Vec::new();
+        solver.save_cache(&mut bytes).unwrap();
+        let mut restored = new_solver();
+        restored.load_cache(&mut bytes.as_slice()).unwrap();
+        restored.freeze_for_inference();
+        assert_eq!(restored.runtime_stats().states, initial_count);
+        assert_eq!(restored.step_lower_bound(state, 0).unwrap(), exact);
+        assert_eq!(
+            restored
+                .inference_shard()
+                .step_lower_bound(state, 0)
+                .unwrap(),
+            before
+        );
+    }
+}

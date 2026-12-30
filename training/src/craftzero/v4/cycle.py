@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 from argparse import Namespace
 from pathlib import Path
 
@@ -36,11 +37,52 @@ def execute(command, options):
     out = Path(opts.pop("out"))
     if command == "prepare":
         prepare(out)
-    elif command == "split":
-        save(out / "split.json", sampling.split(), frozen=True)
-    elif command == "scenarios":
-        result = sampling.generate_cases(out, opts.get("count", 4000), opts.get("seed", 2026))
+    elif command in ("split", "scenarios"):
+        from craftzero.v4 import coverage, freeze
+
+        dataset = opts.pop("dataset", "v2")
+        if dataset not in ("v1", "v2"):
+            raise ValueError(f"Unknown dataset {dataset}")
+        if command == "split":
+            result = sampling.split() if dataset == "v1" else coverage.split()
+            save(out / "split.json", result, frozen=True)
+            print(result["counts"])
+            return
+        if dataset == "v2":
+            if (
+                opts.get("count", coverage.COUNT) != coverage.COUNT
+                or opts.get("seed", coverage.SEED) != coverage.SEED
+            ):
+                raise ValueError(
+                    f"V2 uses count={coverage.COUNT} seed={coverage.SEED}. "
+                    "For a custom sample use --dataset v1."
+                )
+            result = freeze.materialize(out)
+        else:
+            result = sampling.generate_cases(out, opts.get("count", 4000), opts.get("seed", 2026))
         print(result["base"], result["sizes"])
+    elif command in ("learn-policy", "export-policy"):
+        # Each GPU stage owns its allocator and native thread pool. The CLI
+        # provides one set of defaults and validation for both entry points.
+        argv = [sys.executable, "-m", "craftzero.cli.main", command, "--out", str(out)]
+        for key, value in opts.items():
+            if type(value) not in (str, int, float):
+                raise ValueError(f"Expected a scalar for {command} option {key}")
+            argv.extend(["--" + key.replace("_", "-"), str(value)])
+        subprocess.run(argv, check=True)
+    elif command == "paired-exit":
+        from craftzero.cli.paired_exit import collect
+
+        print(
+            collect(
+                Path(opts.pop("scenarios")),
+                out,
+                opts.pop("model"),
+                opts.pop("seed"),
+                bench=opts.pop("bench"),
+                **opts,
+            )
+        )
     elif command == "generate":
         from craftzero.v4.teacher import generate
 
@@ -51,6 +93,20 @@ def execute(command, options):
         opts.setdefault("budget", {"heuristic": 96, "neural": 128, "exit": 512}[mode])
         opts.setdefault("explore", mode == "exit")
         generate(Path(opts.pop("scenarios")), out, mode=mode, model=model, **opts)
+    elif command in ("collect", "merge"):
+        from craftzero.pipeline.parts import collect, merge
+
+        if command == "collect" and not opts.get("parts"):
+            raise ValueError("Specify --parts with one-based task numbers, e.g. 1-4,7")
+        if command == "merge" and not opts.get("inputs"):
+            raise ValueError("Specify --inputs with the task directories")
+        op = collect if command == "collect" else merge
+        op(Path(opts.pop("scenarios")), out, **opts)
+    elif command in ("collect-dev", "extend-dev"):
+        from craftzero.cli.dev import collect_dev, extend_dev
+
+        op = collect_dev if command == "collect-dev" else extend_dev
+        op(Path(opts.pop("scenarios")), out, **opts)
     elif command == "dataset":
         from craftzero.v4.dataset import compile_data
 
@@ -105,7 +161,9 @@ def needs_checkpoint(cmd, args):
         return args.get("mode") in ("neural", "exit") and not args.get("model")
     if cmd == "train" and args.get("scratch"):
         return False
-    return cmd in ("train", "export") and not args.get("model")
+    if cmd == "learn-policy":
+        return "init" in args and not args["init"]
+    return cmd in ("train", "export", "export-policy", "paired-exit") and not args.get("model")
 
 
 def run(command, config, overrides):

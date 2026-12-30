@@ -9,6 +9,14 @@ use protocol::{
 };
 use std::sync::Mutex;
 
+/// Fixed per build for both models and transports. Benchmarks always read
+/// their own frozen context, independent of the deployment build.
+pub const SERVE_MAX_STEPS: i32 = if cfg!(feature = "long-crafts") {
+    128
+} else {
+    80
+};
+
 /// Run a validated request, preserving preview isolation and live session reuse.
 pub fn advise(
     engine: &Mutex<InferenceEngine>,
@@ -85,6 +93,7 @@ pub fn response(
             base_progress: ctx.base_progress,
             base_quality: ctx.base_quality,
             target_quality: ctx.target_quality,
+            max_steps: ctx.max_steps,
             condition_source: ctx.recipe.condition_source.clone(),
             cache_hit: out.cache_hit,
             prepare_ms: (out.prepare_ms * 1000.0).round() / 1000.0,

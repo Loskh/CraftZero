@@ -209,16 +209,26 @@ class HandoffConfig:
     probe_timeout_ms: int = 15
     probe_max_nodes: int = 25_000
     probe_verify_limit: int = 128
-    probe_verify_max_ms: float = 5.0
+    probe_verify_max_ms: float | None = 5.0
     probe_timeout_cooldown: int = 4
     probe_reject_cooldown: int = 2
-    replan_turn_budget_ms: float = 12.0
+    replan_turn_budget_ms: float | None = 12.0
     replan_timeout_ms: int = 6
     replan_max_nodes: int = 12_000
     replan_verify_limit: int = 128
     async_cert_max_nodes: int = 1_200_000
     async_cert_timeout_ms: int = 2_500
     async_cert_verify_limit: int = 512
+
+    @classmethod
+    def for_collection(cls) -> HandoffConfig:
+        """Offline decisions use node and verification limits on every host."""
+        return cls(
+            probe_timeout_ms=0,
+            probe_verify_max_ms=None,
+            replan_turn_budget_ms=None,
+            replan_timeout_ms=0,
+        )
 
 
 class AsyncCertificateProbe:
@@ -506,14 +516,15 @@ class StrictHandoffController:
         tq = ctx.target_quality
         best_seq = current_seq
         best_cost = _seq_cost(current_seq)
-        deadline = time.perf_counter() + self.cfg.replan_turn_budget_ms / 1000.0
+        budget = self.cfg.replan_turn_budget_ms
+        deadline = time.perf_counter() + budget / 1000.0 if budget is not None else None
         legal_m = legal_action_mask(state, ctx, prune_noop=True)
 
         no_roll = _NO_CONDITION_ROLL_IN_GAME
 
         # Direct root re-solve first if current action is not already the best shortcut.
         for act in cand_actions:
-            if time.perf_counter() >= deadline:
+            if deadline is not None and time.perf_counter() >= deadline:
                 break
             if not legal_m[int(act)] or action_success_rate(state, act) != 100:
                 continue
@@ -576,7 +587,9 @@ class StrictHandoffController:
                 ctx,
                 cand,
                 limit=self.cfg.replan_verify_limit,
-                max_ms=max(1.0, (deadline - time.perf_counter()) * 1000.0),
+                max_ms=(
+                    None if deadline is None else max(1.0, (deadline - time.perf_counter()) * 1000.0)
+                ),
             ):
                 best_seq = cand
                 best_cost = cand_cost

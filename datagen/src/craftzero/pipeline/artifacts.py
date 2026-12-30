@@ -82,11 +82,16 @@ def sources():
             p: hashlib.sha256(Path(p).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             for p in [
                 "data/val7x_cases.json",
+                "data/benchmarks/test_hard_v1.json",
+                "data/benchmarks/v1_manifest.json",
+                "data/benchmarks/v2_manifest.json",
+                "data/benchmarks/eras/inputs.json",
                 "data/crafting_inputs.json",
                 "data/raphael_catalog.json",
                 "data/recipe_materials.json",
                 "configs/player_gear_profiles.yaml",
                 "configs/sampling.yaml",
+                "configs/sampling_v2.yaml",
             ]
         },
     )
@@ -97,6 +102,13 @@ def version():
     return digest(sources())
 
 
+def require_partition(meta):
+    key = meta.get("partition")
+    if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+        raise ValueError("Missing or invalid recipe partition")
+    return key
+
+
 def verify_data(folder):
     meta = load(folder / "manifest.json")
     if (
@@ -105,10 +117,11 @@ def verify_data(folder):
         or any(sha(folder / k) != h for k, h in meta["files"].items())
     ):
         raise ValueError(f"Foreign or changed training data in {folder}")
+    require_partition(meta)
     return meta
 
 
-def training_model(path):
+def training_model(path, *, partition=None):
     from craftzero.model.network import CraftResNetMLP
 
     model, meta = CraftResNetMLP.load_checkpoint(path)
@@ -116,4 +129,7 @@ def training_model(path):
         raise ValueError(
             "This checkpoint is for evaluation only. Supply a current training checkpoint."
         )
+    original = require_partition(meta["training"])
+    if partition is not None and original != partition:
+        raise ValueError("Training checkpoint comes from a different recipe partition")
     return model

@@ -161,7 +161,7 @@ def scenario(
             if not goals:
                 continue
             candidates = {
-                statkey(x[0]): x for x in options(rid, lv) if statkey(x[0]) not in excluded
+                statkey(x[0]): x for x in options(rid, lv, "v1") if statkey(x[0]) not in excluded
             }
             if len(candidates) < gear_count:
                 continue
@@ -314,13 +314,17 @@ def training(groups, blocked, count, seed):
 
 
 def verify_case(x):
+    if "era" in x:
+        from craftzero.v4.coverage import verify_era
+
+        return verify_era(x)
     c = context(x)
     if (
         not eligible(x["rid"], c.stats)
         or x["target_quality"] != targets(x["rid"], c.recipe.quality).get(x["goal"])
         or x["initial"] not in qualities(x["rid"], c.recipe.quality)
         or (c.stats, x["gear_type"], x["gear"], x["food"], x["meal"], x["potion"])
-        not in options(x["rid"], c.stats.level)
+        not in options(x["rid"], c.stats.level, "v1")
     ):
         raise ValueError(f"Illegal scenario {x['label']}")
 
@@ -348,7 +352,7 @@ def generate_cases(folder, count, seed):
     unavailable = Counter()
     for x in train:
         if x["stats"]["level"] == 100:
-            candidates = options(x["rid"], 100)
+            candidates = options(x["rid"], 100, "v1")
             unavailable.update(set(RULES["gear"]) - {candidate[1] for candidate in candidates})
     used = {x["group"] for x in train}
     summary = dict(
@@ -375,14 +379,55 @@ def generate_cases(folder, count, seed):
     return summary
 
 
+def frozen_v1(meta):
+    """Accept exactly the published V1 inputs, even after adding V2 generator code."""
+    return _published(meta, "c9f334f07e3c9d279699afb39c9838efac0003b657f943f94e78e270a3081829")
+
+
+def frozen_v2(meta):
+    """Read the first V2 suite, created before ExIt tracked the recipe partition."""
+    return _published(meta, "ff1e7613c33cdfe46f768f32cefe83dfe1a0d15d79fcba0a7cfe9c9a59e767e0")
+
+
+# dbd2b73 changed the cache key in craftzero-core and separated the solver's
+# inference table. The immutable recipe templates, game rules and split didn't
+# change. Only allow the audited pair together, and only for the two exact
+# manifests above. Training archives and checkpoints still require version().
+_FIXED_BOUNDS = (
+    "db50425b5cb27d9125592710514bf3d406deb102656b9ebf071a7c6d9324740c",
+    "d8a63f8c26ac84b44eb45d4bf6c30530c7a5d5a83581c074c4dea22fb8f4971c",
+)
+
+
+def _published(meta, expected):
+    if digest(meta) != expected:
+        return False
+    current = sources()
+    old = meta["sources"]
+    engine = current["simulator"], current["solver"]
+    return (
+        engine in ((old["simulator"], old["solver"]), _FIXED_BOUNDS)
+        and all(current[k] == old[k] for k in ("format", "rules", "encoding"))
+        and all(current["tables"].get(k) == v for k, v in old["tables"].items())
+    )
+
+
 def read_cases(folder, *names):
     """Check manifests and signature membership before collecting or evaluating."""
     meta = load(folder / "manifest.json")
     partitions = load(folder / "split.json")
+    v2 = partitions.get("dataset") == "v2"
+    if v2 != (meta.get("dataset") == "v2"):
+        raise ValueError("Wrong dataset version")
+    if v2:
+        from craftzero.v4.freeze import check_lock
+
+        check_lock(meta, partitions)
+    frozen = frozen_v2 if v2 else frozen_v1
     if (
-        meta["version"] != version()
+        (meta["version"] != version() and not frozen(meta))
         or meta["split"] != digest(partitions)
-        or partitions["version"] != version()
+        or partitions["version"] != meta["version"]
     ):
         raise ValueError("Stale or changed split")
     output = []
@@ -392,11 +437,16 @@ def read_cases(folder, *names):
             raise ValueError(f"Stale or changed scenarios in {name}")
         for x in rows:
             group = partitions["groups"][x["group"]]
-            side = "train" if x["axis"] == "gear" else name.removesuffix("_eye")
+            side = (
+                "train" if x["axis"] == "gear" else name.removesuffix("_eye").removesuffix("_hard")
+            )
+            if v2 and name == "test" and x["axis"] == "era" and group["side"] == "history":
+                side = "history"
             if (
                 group["side"] != side
                 or x["rid"] not in group["usable"]
                 or (name == "train") != (x["axis"] == "train")
+                or ("era" in x and not v2)
             ):
                 raise ValueError(f"Recipe outside its partition in {x['label']}")
         output.append(rows)

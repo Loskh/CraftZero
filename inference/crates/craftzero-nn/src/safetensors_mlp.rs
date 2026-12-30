@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -9,7 +10,10 @@ use sha2::{Digest, Sha256};
 
 use craftzero_core::{FEATURE_DIM, NUM_ACTIONS};
 
-use crate::{BatchOutput, ModelInfo, NeuralBackend};
+use crate::{
+    BatchOutput, ModelInfo, NeuralBackend,
+    policy::{POLICY_DIM, POLICY_SCHEMA, POLICY_SCHEMA_V2},
+};
 
 const LN_EPS: f32 = 1e-5;
 
@@ -45,7 +49,10 @@ impl LinearLayer {
         let w_raw = bytes_to_f32_vec(w_view.data())?;
         let bias = bytes_to_f32_vec(b_view.data())?;
         if bias.len() != out_dim {
-            bail!("bias len mismatch for '{b_name}': {} != {out_dim}", bias.len());
+            bail!(
+                "bias len mismatch for '{b_name}': {} != {out_dim}",
+                bias.len()
+            );
         }
         // Transpose [out_dim, in_dim] -> [in_dim, out_dim]
         let mut weight_t = vec![0.0_f32; in_dim * out_dim];
@@ -281,8 +288,19 @@ thread_local! {
     static SCRATCH: RefCell<ScratchBuffers> = RefCell::new(ScratchBuffers::default());
 }
 
-/// Pure-Rust zero-DLL SIMD MLP backend for `exit44_soup` (`cz-v4.1`, `CraftResNetMLP`).
-pub struct SafetensorsMlp {
+/// Rust SIMD backend. Weights determine the encoder and output schema.
+pub struct SafetensorsMlp(Box<dyn NeuralBackend>);
+
+impl NeuralBackend for SafetensorsMlp {
+    fn model_info(&self) -> &ModelInfo {
+        self.0.model_info()
+    }
+    fn forward_batch(&self, features: &[f32], batch_size: usize) -> BatchOutput {
+        self.0.forward_batch(features, batch_size)
+    }
+}
+
+struct ClassicMlp {
     info: ModelInfo,
     hidden_dim: usize,
     input_fc: LinearLayer,
@@ -314,7 +332,7 @@ impl SafetensorsMlp {
             bail!("safetensors file too short");
         }
         let header_len = u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as usize;
-        if 8 + header_len > bytes.len() {
+        if header_len > bytes.len() - 8 {
             bail!("safetensors header length exceeds file size");
         }
         let header_json: serde_json::Value = serde_json::from_slice(&bytes[8..8 + header_len])
@@ -342,6 +360,72 @@ impl SafetensorsMlp {
         let model_name = get_meta("model_name", "exit44_soup");
         let rules_version = get_meta("rules_version", "");
 
+        if schema == POLICY_SCHEMA {
+            if encoder != "policy128"
+                || input_dim != POLICY_DIM
+                || num_actions != NUM_ACTIONS
+                || !(1..=4096).contains(&hidden_dim)
+                || num_blocks > 64
+                || rules_version != craftzero_core::RULES_VERSION
+                || step_penalty != 0.001
+                || max_rem_scale != 40.0
+            {
+                bail!("incompatible policy dimensions, rules or value scaling");
+            }
+            let info = ModelInfo {
+                model_name,
+                schema,
+                encoder,
+                input_dim,
+                hidden_dim,
+                num_blocks,
+                num_actions,
+                step_penalty,
+                max_remaining_steps_scale: max_rem_scale,
+                rules_version,
+                sha256: file_sha256,
+                source_path: path_ref.to_string_lossy().into_owned(),
+                backend: "safetensors-rust-gemm".to_string(),
+            };
+            let tensors = SafeTensors::deserialize(&bytes)?;
+            return Ok(Self(Box::new(PolicyMlp::load(info, &tensors)?)));
+        }
+        if schema == POLICY_SCHEMA_V2 {
+            let value_hidden: usize = get_meta("value_hidden", "0").parse().unwrap_or(0);
+            if encoder != "policy128_v2"
+                || input_dim != POLICY_DIM
+                || num_actions != NUM_ACTIONS
+                || !(1..=4096).contains(&hidden_dim)
+                || !(1..=2048).contains(&value_hidden)
+                || num_blocks > 64
+                || rules_version != craftzero_core::RULES_VERSION
+                || step_penalty != 0.001
+                || max_rem_scale != 40.0
+            {
+                bail!("incompatible policy-v2 dimensions, rules or value scaling");
+            }
+            let info = ModelInfo {
+                model_name,
+                schema,
+                encoder,
+                input_dim,
+                hidden_dim,
+                num_blocks,
+                num_actions,
+                step_penalty,
+                max_remaining_steps_scale: max_rem_scale,
+                rules_version,
+                sha256: file_sha256,
+                source_path: path_ref.to_string_lossy().into_owned(),
+                backend: "safetensors-rust-gemm".to_string(),
+            };
+            let tensors = SafeTensors::deserialize(&bytes)?;
+            return Ok(Self(Box::new(PolicyV2Mlp::load(
+                info,
+                value_hidden,
+                &tensors,
+            )?)));
+        }
         if schema != "cz-v4.1"
             || encoder != "C"
             || input_dim != FEATURE_DIM
@@ -391,7 +475,7 @@ impl SafetensorsMlp {
             backend: "safetensors-rust-gemm".to_string(),
         };
 
-        Ok(Self {
+        Ok(Self(Box::new(ClassicMlp {
             info,
             hidden_dim,
             input_fc,
@@ -407,11 +491,11 @@ impl SafetensorsMlp {
             rem_fc0,
             rem_fc2,
             max_rem_clamp: (max_rem_scale * 2.0) as f32,
-        })
+        })))
     }
 }
 
-impl NeuralBackend for SafetensorsMlp {
+impl NeuralBackend for ClassicMlp {
     fn model_info(&self) -> &ModelInfo {
         &self.info
     }
@@ -448,10 +532,13 @@ impl NeuralBackend for SafetensorsMlp {
 
             // Residual blocks: x + fc2(silu(fc1(norm(x))))
             for blk in &self.blocks {
-                blk.norm.forward_copy(&sc.h[..bd], &mut sc.tmp1[..bd], batch_size);
-                blk.fc1.forward(&sc.tmp1[..bd], batch_size, &mut sc.tmp2[..bd]);
+                blk.norm
+                    .forward_copy(&sc.h[..bd], &mut sc.tmp1[..bd], batch_size);
+                blk.fc1
+                    .forward(&sc.tmp1[..bd], batch_size, &mut sc.tmp2[..bd]);
                 silu_inplace(&mut sc.tmp2[..bd]);
-                blk.fc2.forward(&sc.tmp2[..bd], batch_size, &mut sc.tmp1[..bd]);
+                blk.fc2
+                    .forward(&sc.tmp2[..bd], batch_size, &mut sc.tmp1[..bd]);
                 for i in 0..bd {
                     sc.h[i] += sc.tmp1[i];
                 }
@@ -461,35 +548,314 @@ impl NeuralBackend for SafetensorsMlp {
             self.final_norm.forward_inplace(&mut sc.h[..bd], batch_size);
 
             // Policy head
-            self.policy_fc0.forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
+            self.policy_fc0
+                .forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
             silu_inplace(&mut sc.head_mid[..bh]);
-            self.policy_fc2.forward(&sc.head_mid[..bh], batch_size, &mut policy_logits);
+            self.policy_fc2
+                .forward(&sc.head_mid[..bh], batch_size, &mut policy_logits);
 
             // Value head -> p_success = sigmoid(logit)
-            self.value_fc0.forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
+            self.value_fc0
+                .forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
             silu_inplace(&mut sc.head_mid[..bh]);
-            self.value_fc2.forward(&sc.head_mid[..bh], batch_size, &mut sc.val_out[..batch_size]);
+            self.value_fc2.forward(
+                &sc.head_mid[..bh],
+                batch_size,
+                &mut sc.val_out[..batch_size],
+            );
             for i in 0..batch_size {
                 p_success[i] = sigmoid(sc.val_out[i]).clamp(0.0, 1.0);
             }
 
             // Aux head -> expected_quality_ratio = sigmoid(aux[:, 1])
-            self.aux_fc0.forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
+            self.aux_fc0
+                .forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
             silu_inplace(&mut sc.head_mid[..bh]);
-            self.aux_fc2.forward(&sc.head_mid[..bh], batch_size, &mut sc.aux_out[..batch_size * 2]);
+            self.aux_fc2.forward(
+                &sc.head_mid[..bh],
+                batch_size,
+                &mut sc.aux_out[..batch_size * 2],
+            );
             for i in 0..batch_size {
                 expected_quality_ratio[i] = sigmoid(sc.aux_out[i * 2 + 1]).clamp(0.0, 1.0);
             }
 
             // Rem steps head -> softplus(raw).clamp(0.0, 2 * max_rem_scale)
-            self.rem_fc0.forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
+            self.rem_fc0
+                .forward(&sc.h[..bd], batch_size, &mut sc.head_mid[..bh]);
             silu_inplace(&mut sc.head_mid[..bh]);
-            self.rem_fc2.forward(&sc.head_mid[..bh], batch_size, &mut sc.rem_out[..batch_size]);
+            self.rem_fc2.forward(
+                &sc.head_mid[..bh],
+                batch_size,
+                &mut sc.rem_out[..batch_size],
+            );
             for i in 0..batch_size {
                 rem_steps[i] = softplus(sc.rem_out[i]).clamp(0.0, self.max_rem_clamp);
             }
         });
 
+        BatchOutput {
+            policy_logits,
+            p_success,
+            rem_steps,
+            expected_quality_ratio,
+        }
+    }
+}
+
+struct PolicyMlp {
+    info: ModelInfo,
+    projection: LinearLayer,
+    blocks: Vec<ResMLPBlock>,
+    norm: LayerNorm,
+    head: LinearLayer,
+}
+
+impl PolicyMlp {
+    fn load(info: ModelInfo, tensors: &SafeTensors<'_>) -> Result<Self> {
+        let d = info.hidden_dim;
+        let linear = |prefix: &str, input: usize, output: usize| -> Result<LinearLayer> {
+            let layer = LinearLayer::from_tensors(tensors, prefix)?;
+            if layer.in_dim != input
+                || layer.out_dim != output
+                || !layer
+                    .weight_t
+                    .iter()
+                    .chain(&layer.bias)
+                    .all(|x| x.is_finite())
+            {
+                bail!("invalid layer {prefix}");
+            }
+            Ok(layer)
+        };
+        let norm = |prefix: &str| -> Result<LayerNorm> {
+            let layer = LayerNorm::from_tensors(tensors, prefix)?;
+            if layer.dim != d
+                || !layer
+                    .weight
+                    .iter()
+                    .chain(&layer.bias)
+                    .all(|x| x.is_finite())
+            {
+                bail!("invalid normalization {prefix}");
+            }
+            Ok(layer)
+        };
+        let mut blocks = Vec::with_capacity(info.num_blocks);
+        for i in 0..info.num_blocks {
+            blocks.push(ResMLPBlock {
+                norm: norm(&format!("blocks.{i}.fc.0"))?,
+                fc1: linear(&format!("blocks.{i}.fc.1"), d, d)?,
+                fc2: linear(&format!("blocks.{i}.fc.3"), d, d)?,
+            });
+        }
+        Ok(Self {
+            info,
+            projection: linear("proj", POLICY_DIM, d)?,
+            blocks,
+            norm: norm("head.0")?,
+            head: linear("head.2", d, 48)?,
+        })
+    }
+}
+
+impl NeuralBackend for PolicyMlp {
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+
+    fn forward_batch(&self, features: &[f32], n: usize) -> BatchOutput {
+        assert_eq!(features.len(), n * POLICY_DIM);
+        let d = self.info.hidden_dim;
+        let mut result = BatchOutput {
+            policy_logits: Vec::with_capacity(n * NUM_ACTIONS),
+            p_success: Vec::with_capacity(n),
+            rem_steps: Vec::with_capacity(n),
+            expected_quality_ratio: Vec::with_capacity(n),
+        };
+        if n == 0 {
+            return result;
+        }
+        SCRATCH.with(|cell| {
+            let mut sc = cell.borrow_mut();
+            let sc = &mut *sc;
+            sc.ensure(n, d, 48);
+            self.projection.forward(features, n, &mut sc.h);
+            for block in &self.blocks {
+                block.norm.forward_copy(&sc.h, &mut sc.tmp1, n);
+                block.fc1.forward(&sc.tmp1, n, &mut sc.tmp2);
+                silu_inplace(&mut sc.tmp2);
+                block.fc2.forward(&sc.tmp2, n, &mut sc.tmp1);
+                for (x, y) in sc.h.iter_mut().zip(&sc.tmp1) {
+                    *x += y;
+                }
+            }
+            self.norm.forward_inplace(&mut sc.h, n);
+            silu_inplace(&mut sc.h);
+            self.head.forward(&sc.h, n, &mut sc.head_mid);
+            for row in sc.head_mid.chunks_exact(48) {
+                result.policy_logits.extend_from_slice(&row[..NUM_ACTIONS]);
+                // The shaped PPO return at index 38 is only used by the learner.
+                result.p_success.push(sigmoid(row[NUM_ACTIONS + 1]));
+                result
+                    .expected_quality_ratio
+                    .push(row[NUM_ACTIONS + 2].clamp(0., 1.));
+                result
+                    .rem_steps
+                    .push((40. * row[NUM_ACTIONS + 3]).clamp(0., 80.));
+            }
+        });
+        result
+    }
+}
+
+struct PolicyV2Mlp {
+    info: ModelInfo,
+    value_hidden: usize,
+    projection: LinearLayer,
+    blocks: Vec<ResMLPBlock>,
+    p_norm: LayerNorm,
+    p_head: LinearLayer,
+    v_norm: LayerNorm,
+    v_fc1: LinearLayer,
+    v_fc2: LinearLayer,
+}
+
+impl PolicyV2Mlp {
+    fn load(info: ModelInfo, value_hidden: usize, tensors: &SafeTensors<'_>) -> Result<Self> {
+        let d = info.hidden_dim;
+        // Every layer read below is recorded so leftover tensors can be rejected.
+        let consumed = RefCell::new(HashSet::new());
+        let consume = |prefix: &str| {
+            let mut names = consumed.borrow_mut();
+            names.insert(format!("{prefix}.weight"));
+            names.insert(format!("{prefix}.bias"));
+        };
+        let linear = |prefix: &str, input: usize, output: usize| -> Result<LinearLayer> {
+            consume(prefix);
+            let layer = LinearLayer::from_tensors(tensors, prefix)?;
+            if layer.in_dim != input
+                || layer.out_dim != output
+                || !layer
+                    .weight_t
+                    .iter()
+                    .chain(&layer.bias)
+                    .all(|x| x.is_finite())
+            {
+                bail!("invalid layer {prefix}");
+            }
+            Ok(layer)
+        };
+        let norm = |prefix: &str| -> Result<LayerNorm> {
+            consume(prefix);
+            let layer = LayerNorm::from_tensors(tensors, prefix)?;
+            if layer.dim != d
+                || !layer
+                    .weight
+                    .iter()
+                    .chain(&layer.bias)
+                    .all(|x| x.is_finite())
+            {
+                bail!("invalid normalization {prefix}");
+            }
+            Ok(layer)
+        };
+        let mut blocks = Vec::with_capacity(info.num_blocks);
+        for i in 0..info.num_blocks {
+            blocks.push(ResMLPBlock {
+                norm: norm(&format!("blocks.{i}.fc.0"))?,
+                fc1: linear(&format!("blocks.{i}.fc.1"), d, d)?,
+                fc2: linear(&format!("blocks.{i}.fc.3"), d, d)?,
+            });
+        }
+        let model = Self {
+            info,
+            value_hidden,
+            projection: linear("proj", POLICY_DIM, d)?,
+            blocks,
+            p_norm: norm("p_head.0")?,
+            p_head: linear("p_head.2", d, NUM_ACTIONS)?,
+            v_norm: norm("v_norm")?,
+            v_fc1: linear("v_mlp.0", d + POLICY_DIM, value_hidden)?,
+            v_fc2: linear("v_mlp.2", value_hidden, 4)?,
+        };
+        let consumed = consumed.borrow();
+        let mut unexpected: Vec<&str> = tensors
+            .names()
+            .into_iter()
+            .map(String::as_str)
+            .filter(|name| !consumed.contains(*name))
+            .collect();
+        if !unexpected.is_empty() {
+            unexpected.sort_unstable();
+            bail!("unexpected tensors in policy-v2 weights: {unexpected:?}");
+        }
+        Ok(model)
+    }
+}
+
+impl NeuralBackend for PolicyV2Mlp {
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+
+    fn forward_batch(&self, features: &[f32], n: usize) -> BatchOutput {
+        assert_eq!(features.len(), n * POLICY_DIM);
+        let d = self.info.hidden_dim;
+        let vh = self.value_hidden;
+        let mut policy_logits = vec![0.0_f32; n * NUM_ACTIONS];
+        let mut p_success = Vec::with_capacity(n);
+        let mut rem_steps = Vec::with_capacity(n);
+        let mut expected_quality_ratio = Vec::with_capacity(n);
+        if n == 0 {
+            return BatchOutput {
+                policy_logits,
+                p_success,
+                rem_steps,
+                expected_quality_ratio,
+            };
+        }
+        SCRATCH.with(|cell| {
+            let mut sc = cell.borrow_mut();
+            let sc = &mut *sc;
+            sc.ensure(n, d, vh.max(d + POLICY_DIM));
+            self.projection.forward(features, n, &mut sc.h);
+            for block in &self.blocks {
+                block.norm.forward_copy(&sc.h, &mut sc.tmp1, n);
+                block.fc1.forward(&sc.tmp1, n, &mut sc.tmp2);
+                silu_inplace(&mut sc.tmp2);
+                block.fc2.forward(&sc.tmp2, n, &mut sc.tmp1);
+                for (x, y) in sc.h.iter_mut().zip(&sc.tmp1) {
+                    *x += y;
+                }
+            }
+            // Policy branch: LayerNorm(d) -> SiLU -> Linear(d, NUM_ACTIONS)
+            self.p_norm.forward_copy(&sc.h, &mut sc.tmp1, n);
+            silu_inplace(&mut sc.tmp1);
+            self.p_head.forward(&sc.tmp1, n, &mut policy_logits);
+
+            // Value branch: concat([SiLU(v_norm(h)), x]) -> Linear(d+128, vh) -> SiLU -> Linear(vh, 4)
+            self.v_norm.forward_copy(&sc.h, &mut sc.tmp1, n);
+            silu_inplace(&mut sc.tmp1);
+            let vin_dim = d + POLICY_DIM;
+            let vin_len = n * vin_dim;
+            let v_in = &mut sc.head_mid[..vin_len];
+            for i in 0..n {
+                let dst = &mut v_in[i * vin_dim..(i + 1) * vin_dim];
+                dst[..d].copy_from_slice(&sc.tmp1[i * d..(i + 1) * d]);
+                dst[d..].copy_from_slice(&features[i * POLICY_DIM..(i + 1) * POLICY_DIM]);
+            }
+            let mut v_mid = vec![0.0_f32; n * vh];
+            self.v_fc1.forward(v_in, n, &mut v_mid);
+            silu_inplace(&mut v_mid);
+            let mut v_out = vec![0.0_f32; n * 4];
+            self.v_fc2.forward(&v_mid, n, &mut v_out);
+            for row in v_out.chunks_exact(4) {
+                p_success.push(sigmoid(row[1]));
+                expected_quality_ratio.push(row[2].clamp(0., 1.));
+                rem_steps.push((40. * row[3]).max(0.));
+            }
+        });
         BatchOutput {
             policy_logits,
             p_success,
@@ -506,4 +872,87 @@ pub struct ModelSummary {
     pub encoder: String,
     pub backend: String,
     pub sha256: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use safetensors::tensor::TensorView;
+    use std::collections::HashMap;
+
+    /// Serialize an all-zero `hidden_dim=16, num_blocks=1, value_hidden=8` model.
+    fn policy_v2_bytes(extra: &[&str]) -> Vec<u8> {
+        const D: usize = 16;
+        const VH: usize = 8;
+        let mut shapes: Vec<(String, Vec<usize>)> = Vec::new();
+        for (prefix, out, input) in [
+            ("proj", D, POLICY_DIM),
+            ("blocks.0.fc.1", D, D),
+            ("blocks.0.fc.3", D, D),
+            ("p_head.2", NUM_ACTIONS, D),
+            ("v_mlp.0", VH, D + POLICY_DIM),
+            ("v_mlp.2", 4, VH),
+        ] {
+            shapes.push((format!("{prefix}.weight"), vec![out, input]));
+            shapes.push((format!("{prefix}.bias"), vec![out]));
+        }
+        for prefix in ["blocks.0.fc.0", "p_head.0", "v_norm"] {
+            shapes.push((format!("{prefix}.weight"), vec![D]));
+            shapes.push((format!("{prefix}.bias"), vec![D]));
+        }
+        shapes.extend(extra.iter().map(|name| ((*name).to_string(), vec![D])));
+
+        let zeros = vec![0_u8; 4 * D * (D + POLICY_DIM)];
+        let tensors = shapes.into_iter().map(|(name, shape)| {
+            let len = 4 * shape.iter().product::<usize>();
+            let view = TensorView::new(safetensors::Dtype::F32, shape, &zeros[..len]).unwrap();
+            (name, view)
+        });
+        let metadata: HashMap<String, String> = [
+            ("schema", POLICY_SCHEMA_V2),
+            ("encoder", "policy128_v2"),
+            ("input_dim", "128"),
+            ("num_actions", "38"),
+            ("hidden_dim", "16"),
+            ("num_blocks", "1"),
+            ("value_hidden", "8"),
+            ("rules_version", craftzero_core::RULES_VERSION),
+            ("step_penalty", "0.001"),
+            ("max_remaining_steps_scale", "40.0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        safetensors::serialize(tensors, &Some(metadata)).unwrap()
+    }
+
+    fn load(tag: &str, bytes: &[u8]) -> Result<SafetensorsMlp> {
+        let path = std::env::temp_dir().join(format!(
+            "craftzero-nn-v2-{tag}-{}.safetensors",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let model = SafetensorsMlp::load(&path);
+        std::fs::remove_file(&path).unwrap();
+        model
+    }
+
+    #[test]
+    fn policy_v2_rejects_unexpected_tensors() {
+        let model = load("valid", &policy_v2_bytes(&[])).unwrap();
+        assert_eq!(model.model_info().schema, POLICY_SCHEMA_V2);
+        let out = model.forward_batch(&[0.0; 2 * POLICY_DIM], 2);
+        assert_eq!(out.policy_logits.len(), 2 * NUM_ACTIONS);
+        assert_eq!(out.p_success, [0.5, 0.5]);
+
+        // A block beyond `num_blocks` and an unrelated name must both be refused.
+        for (tag, name) in [("block", "blocks.1.fc.0.weight"), ("stray", "aux.bias")] {
+            let err = load(tag, &policy_v2_bytes(&[name]))
+                .err()
+                .expect("extra tensor must be rejected")
+                .to_string();
+            assert!(err.contains("unexpected tensors"), "{err}");
+            assert!(err.contains(name), "{err}");
+        }
+    }
 }

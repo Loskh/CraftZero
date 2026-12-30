@@ -24,7 +24,8 @@ from craftzero.sim.rules import is_action_legal, legal_action_mask
 from craftzero.sim.state import SimState
 from craftzero.v4.arena import draw
 from craftzero.v4.decision import fixed_advice
-from craftzero.v4.handoff import StrictHandoffController
+from craftzero.v4.freeze import scenario_partition
+from craftzero.v4.handoff import HandoffConfig, StrictHandoffController
 from craftzero.v4.inference_server import InferenceBatchServer, RemoteNeuralRaphaelEvaluator
 from craftzero.v4.sampling import context, read_cases, verify_case
 from craftzero.v4.verify import evidence, goal, robust
@@ -128,7 +129,7 @@ def rollout(
     route = list(proof["actions"]) if proof["guarantee"] else []
     if route and not robust(s, c, route):
         raise ValueError("invalid certificate")
-    handoff = StrictHandoffController(c, oracle, ev)
+    handoff = StrictHandoffController(c, oracle, ev, HandoffConfig.for_collection())
     while not s.is_terminal(c) and s.step < c.max_steps:
         mask = legal_action_mask(s, c)
         metrics = ev.query_metrics(s, c)
@@ -225,10 +226,10 @@ def rollout(
 
 
 @lru_cache(maxsize=1)
-def _model(path, fingerprint):
+def _model(path, fingerprint, partition):
     if sha(path) != fingerprint:
         raise ValueError("Teacher checkpoint changed")
-    return training_model(path).eval()
+    return training_model(path, partition=partition).eval()
 
 
 def worker(job):
@@ -249,7 +250,9 @@ def worker(job):
                 _REMOTE_STATE["resp_queue"],
             )
         else:
-            ev = NeuralRaphaelEvaluator(_model(cfg["model"], cfg["model_sha"]), oracle)
+            ev = NeuralRaphaelEvaluator(
+                _model(cfg["model"], cfg["model_sha"], cfg["partition"]), oracle
+            )
         proof = evidence(c, oracle, ms=0, nodes=cfg["solve_nodes"])
         timing = "auto" if x["miracle"] == "start" else "off"
         episodes = [
@@ -272,6 +275,20 @@ def worker(job):
     )
     tmp.replace(path)
     return path.name, sha(path)
+
+
+def generation_cases(folder, dev):
+    train, val = read_cases(folder, "train", "val")
+    val = [x for x in val if x["axis"] == "unseen"]
+    # Keep development labels separate from the training buffers.
+    selected = {}
+    for x in val:
+        if x["grade"] == "normal":
+            selected.setdefault(x["group"], x)
+    val = list(selected.values())
+    if dev > len(val):
+        raise ValueError("Too few independent development groups")
+    return train + val[:dev]
 
 
 def generate(
@@ -302,19 +319,14 @@ def generate(
     for key in ("cf_opening_prob", "cf_defer_tp_prob"):
         if not 0 <= explore.get(key, 0) <= 1:
             raise ValueError(f"Invalid probability for {key}")
-    train, val = read_cases(folder, "train", "val")
-    val = [x for x in val if x["axis"] == "unseen"]
-    # Keep development labels separate from the training buffers.
-    selected = {}
-    for x in val:
-        if x["grade"] == "normal":
-            selected.setdefault(x["group"], x)
-    val = list(selected.values())
-    if dev > len(val):
-        raise ValueError("Too few independent development groups")
+    cases = generation_cases(folder, dev)
     # Validate the native midstate and finish APIs before writing shards or spawning workers.
     solver = load_solver_lib()
     model_sha = sha(model) if model else None
+    partition = scenario_partition(folder)
+    # Check provenance before opening an output. Keep the CPU worker cache
+    # separate because InferenceBatchServer moves its model onto its device.
+    parent = training_model(model, partition=partition) if model else None
     device = (
         ("cuda" if torch.cuda.is_available() else "cpu")
         if model and infer_device == "auto"
@@ -325,6 +337,7 @@ def generate(
         infer_device=device if model else None,
         version=version(),
         scenarios=sha(folder / "manifest.json"),
+        partition=partition,
         solver_sha=sha(solver._name),
         model=str(model) if model else None,
         model_sha=model_sha,
@@ -335,7 +348,6 @@ def generate(
         solve_nodes=solve_nodes,
         **explore,
     )
-    cases = train + val[:dev]
     save(out / "config.json", cfg, frozen=True)
     save(out / "cases.json", cases, frozen=True)
     jobs = []
@@ -360,9 +372,7 @@ def generate(
     if jobs:
         mp_ctx = mp.get_context("spawn")
         if model and device != "cpu":
-            with InferenceBatchServer(
-                training_model(model).eval(), workers, device=device, mp_ctx=mp_ctx
-            ) as srv:
+            with InferenceBatchServer(parent, workers, device=device, mp_ctx=mp_ctx) as srv:
                 with ProcessPoolExecutor(
                     workers,
                     mp_context=mp_ctx,

@@ -149,13 +149,14 @@ async fn advise_handler(
     }
 
     let r_in = req.recipe.to_input();
-    let (ctx, match_info) = build_context(
+    let (mut ctx, match_info) = build_context(
         &state.catalog,
         &r_in,
         CrafterStats::from(&req.stats),
         req.starting_quality,
         req.target_quality,
     );
+    ctx.max_steps = craftzero_engine::SERVE_MAX_STEPS;
     let sim_state = req.state.to_sim_state();
     let req_for_log: Option<Value> = state
         .logger

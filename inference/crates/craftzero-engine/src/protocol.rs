@@ -323,6 +323,7 @@ pub struct ServeMetaResp {
     pub base_progress: i32,
     pub base_quality: i32,
     pub target_quality: i32,
+    pub max_steps: i32,
     pub condition_source: String,
     pub cache_hit: bool,
     pub prepare_ms: f64,

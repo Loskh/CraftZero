@@ -8,7 +8,15 @@ from dataclasses import asdict, replace
 import numpy as np
 
 from craftzero.model.encoder import O1LookupMetrics
-from craftzero.pipeline.artifacts import digest, load, save, sha, verify_data, version
+from craftzero.pipeline.artifacts import (
+    digest,
+    load,
+    require_partition,
+    save,
+    sha,
+    verify_data,
+    version,
+)
 from craftzero.sim.constants import Action
 from craftzero.sim.rules import (
     action_success_rate,
@@ -184,11 +192,14 @@ def compile_data(source, dest):
         or len(meta["files"]) != len(cases)
     ):
         raise ValueError("Mismatched generation manifest")
+    partition = require_partition(cfg)
     save(dest / "source.json", dict(raw=sha(source / "manifest.json")), frozen=True)
     if (dest / "manifest.json").is_file():
         existing = verify_data(dest)
-        if existing["raw"] != sha(source / "manifest.json") or any(
-            sha(source / k) != h for k, h in meta["files"].items()
+        if (
+            existing["partition"] != partition
+            or existing["raw"] != sha(source / "manifest.json")
+            or any(sha(source / k) != h for k, h in meta["files"].items())
         ):
             raise ValueError("Raw data changed after compilation")
         return existing
@@ -200,7 +211,11 @@ def compile_data(source, dest):
         if sha(path) != meta["files"][path.name]:
             raise ValueError(f"Changed shard {path}")
         raw = json.loads(gzip.decompress(path.read_bytes()))
-        assert raw["case"] == x and raw["config"] == digest(cfg)
+        # A merged run keeps the original binary hash of every producer. Check
+        # the exact configuration that was used to generate this trajectory.
+        solver = cfg["solver_sha"]
+        origin = dict(cfg, solver_sha=solver[path.name]) if isinstance(solver, dict) else cfg
+        assert raw["case"] == x and raw["config"] == digest(origin)
         verify_case(x)
         c = context(x)
         side = "train" if i < len(cases) - cfg["dev"] else "dev"
@@ -237,6 +252,7 @@ def compile_data(source, dest):
         version=version(),
         files=files,
         raw=sha(source / "manifest.json"),
+        partition=partition,
         teacher=cfg["model_sha"],
         summary=summary,
     )

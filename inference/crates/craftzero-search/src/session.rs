@@ -8,19 +8,53 @@ use lru::LruCache;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::config::SearchConfig;
+use crate::config::{SearchConfig, SearchTuning};
 use crate::decision::fixed_advice;
 use crate::handoff::{AsyncCertificateProbe, HandoffConfig, HandoffStats, StrictHandoffController};
 use crate::mcts::{SearchResult, StochasticMCTS};
 use crate::nodes::DecId;
+use crate::table_free::{TableFreeBounds, TableFreeHandoffController, oracle_without_tables};
 
 const MAX_SCENARIO_CACHE: usize = 8;
 const MAX_CRAFT_SESSIONS: usize = 4;
+const DEFAULT_TABLE_FREE_HANDOFF_NODES: u64 = 200_000;
+/// Node floor of the table-free opening search, which runs once per scenario.
+const TABLE_FREE_OPENING_MIN_NODES: u64 = 400_000;
 
 struct ScenarioEntry {
     ctx: SimContext,
     oracle: Arc<ScenarioOracle>,
     async_probe: Arc<AsyncCertificateProbe>,
+    /// Present exactly when the scenario was prepared without solver tables.
+    table_free_bounds: Option<Arc<TableFreeBounds>>,
+}
+
+enum SessionHandoff {
+    Strict(Box<StrictHandoffController>),
+    TableFree(Box<TableFreeHandoffController>),
+}
+
+impl SessionHandoff {
+    fn reset(&mut self) {
+        match self {
+            Self::Strict(c) => c.reset(),
+            Self::TableFree(c) => c.reset(),
+        }
+    }
+
+    fn advise(&mut self, state: &SimState, oracle: &ScenarioOracle) -> Option<Action> {
+        match self {
+            Self::Strict(c) => c.advise(state, oracle),
+            Self::TableFree(c) => c.advise(state, oracle),
+        }
+    }
+
+    fn stats(&self) -> HandoffStats {
+        match self {
+            Self::Strict(c) => c.stats,
+            Self::TableFree(c) => c.stats,
+        }
+    }
 }
 
 struct CraftSession {
@@ -30,7 +64,7 @@ struct CraftSession {
     last_action: Option<Action>,
     rollback_root: Option<DecId>,
     rollback_action: Option<Action>,
-    handoff: Option<StrictHandoffController>,
+    handoff: Option<SessionHandoff>,
 }
 
 impl CraftSession {
@@ -100,6 +134,15 @@ pub struct InferenceEngine {
     pub step_penalty: f64,
     pub handoff_cfg: HandoffConfig,
     pub disk_cache: Option<Arc<SolverDiskCache>>,
+    /// Build no Raphael solver table (and never touch `disk_cache`); hand off
+    /// with the table-free controller. Set before the first request: cached
+    /// scenarios keep the mode they were prepared with.
+    pub table_free: bool,
+    /// Simulated-outcome budget of one table-free handoff probe.
+    pub table_free_handoff_nodes: u64,
+    /// Search controls of each new craft session. The handoff is configured by
+    /// `handoff_cfg`, not by this.
+    pub search_tuning: SearchTuning,
     scenarios: LruCache<SimContextKey, ScenarioEntry>,
     sessions: LruCache<(Option<String>, SimContextKey), CraftSession>,
     rng: StdRng,
@@ -110,6 +153,7 @@ type PreparedScenario = (
     SimContext,
     Arc<ScenarioOracle>,
     Arc<AsyncCertificateProbe>,
+    Option<Arc<TableFreeBounds>>,
     bool,
     bool,
     f64,
@@ -138,12 +182,30 @@ impl InferenceEngine {
             default_sims,
             oracle_threads,
             step_penalty,
-            handoff_cfg: HandoffConfig::default(),
+            handoff_cfg: HandoffConfig::for_serve(),
             disk_cache,
+            table_free: false,
+            table_free_handoff_nodes: DEFAULT_TABLE_FREE_HANDOFF_NODES,
+            search_tuning: SearchTuning::for_serve(),
             scenarios: LruCache::new(NonZeroUsize::new(MAX_SCENARIO_CACHE).unwrap()),
             sessions: LruCache::new(NonZeroUsize::new(MAX_CRAFT_SESSIONS).unwrap()),
             rng: StdRng::seed_from_u64(0),
         }
+    }
+
+    /// Select table-free mode and the node budget of its handoff probes.
+    #[must_use]
+    pub fn with_table_free(mut self, enabled: bool, max_nodes: u64) -> Self {
+        self.table_free = enabled;
+        self.table_free_handoff_nodes = max_nodes;
+        self
+    }
+
+    /// Replace the search controls, which default to `SearchTuning::for_serve`.
+    #[must_use]
+    pub fn with_search_tuning(mut self, tuning: SearchTuning) -> Self {
+        self.search_tuning = tuning;
+        self
     }
 
     /// Discard all mutable inference state after an interrupted request.
@@ -164,6 +226,7 @@ impl InferenceEngine {
                 entry.ctx.clone(),
                 Arc::clone(&entry.oracle),
                 Arc::clone(&entry.async_probe),
+                entry.table_free_bounds.clone(),
                 true,
                 false,
                 0.0,
@@ -171,19 +234,31 @@ impl InferenceEngine {
         }
 
         let t0 = Instant::now();
-        let oracle = Arc::new(ScenarioOracle::new_with_cache(
-            ctx.clone(),
-            self.step_penalty,
-            self.oracle_threads,
-            self.disk_cache.as_deref(),
-        )?);
+        let oracle = Arc::new(if self.table_free {
+            oracle_without_tables(ctx.clone(), self.step_penalty)?
+        } else {
+            ScenarioOracle::new_with_cache(
+                ctx.clone(),
+                self.step_penalty,
+                self.oracle_threads,
+                self.disk_cache.as_deref(),
+            )?
+        });
+        let table_free_bounds = self
+            .table_free
+            .then(|| Arc::new(TableFreeBounds::new(ctx.clone())));
         let disk_cache_hit = oracle.disk_cache_hit;
         let prepare_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let async_probe = Arc::new(AsyncCertificateProbe::spawn(
-            ctx.clone(),
-            &oracle,
-            self.handoff_cfg,
-        ));
+        let async_probe = Arc::new(if self.table_free {
+            AsyncCertificateProbe::spawn_table_free(
+                ctx.clone(),
+                &oracle,
+                self.table_free_handoff_nodes
+                    .max(TABLE_FREE_OPENING_MIN_NODES),
+            )
+        } else {
+            AsyncCertificateProbe::spawn(ctx.clone(), &oracle, self.handoff_cfg)
+        });
 
         if let Some((evicted_key, evicted_entry)) = self.scenarios.push(
             key.clone(),
@@ -191,6 +266,7 @@ impl InferenceEngine {
                 ctx: ctx.clone(),
                 oracle: Arc::clone(&oracle),
                 async_probe: Arc::clone(&async_probe),
+                table_free_bounds: table_free_bounds.clone(),
             },
         ) && evicted_key != key
         {
@@ -211,6 +287,7 @@ impl InferenceEngine {
             ctx.clone(),
             oracle,
             async_probe,
+            table_free_bounds,
             false,
             disk_cache_hit,
             prepare_ms,
@@ -229,15 +306,29 @@ impl InferenceEngine {
         sims_override: Option<usize>,
     ) -> Result<AdviseOutput, String> {
         let t0 = Instant::now();
-        let (ctx_key, cached_ctx, oracle, async_probe, cache_hit, disk_cache_hit, prepare_ms) =
-            self.get_or_prepare_scenario(ctx)?;
+        let (
+            ctx_key,
+            cached_ctx,
+            oracle,
+            async_probe,
+            table_free_bounds,
+            cache_hit,
+            disk_cache_hit,
+            prepare_ms,
+        ) = self.get_or_prepare_scenario(ctx)?;
         let skey = (craft_id, ctx_key);
 
         let metrics = oracle.query_metrics(&state);
+        // Without solver tables the oracle knows no quality or step bound, so
+        // report the table-free ones.
+        let (bound_can_finish, bound_qub, bound_slb) = table_free_bounds.as_ref().map_or(
+            (metrics.can_finish, metrics.quality_ub, metrics.step_lb),
+            |bounds| bounds.metrics(&state, &oracle),
+        );
         let oracle_metrics = Some((
-            metrics.can_finish,
-            f64::from(metrics.quality_ub),
-            f64::from(metrics.step_lb),
+            bound_can_finish,
+            f64::from(bound_qub),
+            f64::from(bound_slb),
             metrics.finish_progress_ub,
         ));
 
@@ -318,17 +409,32 @@ impl InferenceEngine {
                 self.sessions.put(skey.clone(), CraftSession::new());
             }
             let sess = self.sessions.get_mut(&skey).unwrap();
-            if sess.handoff.is_none() {
-                sess.handoff = Some(StrictHandoffController::new(
-                    cached_ctx.clone(),
-                    self.handoff_cfg,
-                    Some(Arc::clone(&async_probe)),
-                    None,
-                ));
+            let handoff = sess.handoff.get_or_insert_with(|| {
+                if table_free_bounds.is_some() {
+                    SessionHandoff::TableFree(Box::new(TableFreeHandoffController::new(
+                        cached_ctx.clone(),
+                        self.handoff_cfg,
+                        self.table_free_handoff_nodes,
+                        None,
+                    )))
+                } else {
+                    SessionHandoff::Strict(Box::new(StrictHandoffController::new(
+                        cached_ctx.clone(),
+                        self.handoff_cfg,
+                        Some(Arc::clone(&async_probe)),
+                        None,
+                    )))
+                }
+            });
+            // The strict controller polls the probe itself.
+            if let SessionHandoff::TableFree(controller) = handoff
+                && !controller.has_opening_route()
+                && let Some(route) = async_probe.get_route()
+            {
+                controller.attach_opening_route(route);
             }
-            let h_act = sess.handoff.as_mut().unwrap().advise(&state, &oracle);
-            if let Some(act) = h_act {
-                let h_stats = sess.handoff.as_ref().unwrap().stats;
+            if let Some(act) = handoff.advise(&state, &oracle) {
+                let h_stats = handoff.stats();
                 if let Some(m) = sess.mcts.as_mut() {
                     m.reset();
                 }
@@ -363,6 +469,7 @@ impl InferenceEngine {
         let sims = sims_override.unwrap_or(self.default_sims).max(1);
         let search_res: SearchResult = if is_preview {
             let mut cfg = SearchConfig::for_serve(sims, self.step_penalty);
+            cfg.tuning = self.search_tuning;
             cfg.reuse_tree = false;
             let mut mcts = StochasticMCTS::new(cached_ctx.clone(), cfg);
             mcts.try_search(
@@ -379,7 +486,8 @@ impl InferenceEngine {
             }
             let sess = self.sessions.get_mut(&skey).unwrap();
             if sess.mcts.is_none() || sess.sims != sims {
-                let cfg = SearchConfig::for_serve(sims, self.step_penalty);
+                let mut cfg = SearchConfig::for_serve(sims, self.step_penalty);
+                cfg.tuning = self.search_tuning;
                 sess.mcts = Some(StochasticMCTS::new(cached_ctx.clone(), cfg));
                 sess.sims = sims;
                 sess.last_state = None;
@@ -449,8 +557,7 @@ impl InferenceEngine {
         let can_fin = oracle.finish_can_finish(&state);
         // Detailed root head values
         let ev = NeuralEvaluator::new(self.backend.as_ref());
-        let encoded = craftzero_core::encode_state(&state, &cached_ctx, Some(metrics));
-        let out = self.backend.forward_batch(&encoded, 1);
+        let out = ev.raw_output(&oracle, &state);
         let p_s = out.p_success[0].clamp(0.0, 1.0);
         let mut rem_s = out.rem_steps[0].max(0.0);
         let mut exp_q = out.expected_quality_ratio[0].clamp(0.0, 1.0);
@@ -479,9 +586,9 @@ impl InferenceEngine {
             p_success: out_ps,
             rem_steps: rem_s,
             expected_quality_ratio: exp_q,
-            can_finish: metrics.can_finish,
-            qub: f64::from(metrics.quality_ub),
-            slb: f64::from(metrics.step_lb),
+            can_finish: bound_can_finish,
+            qub: f64::from(bound_qub),
+            slb: f64::from(bound_slb),
             root_value: search_res.root_value,
         });
 

@@ -6,6 +6,23 @@ import pytest
 from craftzero.pipeline.evaluation import aggregate, cases_for, measures, paired, summarize, tags
 
 
+def test_alternate_limit_preserves_all_other_fields():
+    from craftzero.cli.main import build_parser
+    from craftzero.pipeline.evaluation import with_step_limit
+
+    args = build_parser().parse_args(["evaluate", "--max-steps", "128"])
+    old = cases_for("val_7x", None)
+    new = cases_for("val_7x", None, max_steps=args.max_steps)
+    assert len(old) == len(new) == 18
+    for a, b in zip(old, new, strict=True):
+        assert a["ctx"]["max_steps"] == 80
+        assert b == dict(a, ctx=dict(a["ctx"], max_steps=128))
+    with pytest.raises(ValueError, match="80-step"):
+        with_step_limit(new, 128)
+    with pytest.raises(ValueError, match="80 or 128"):
+        with_step_limit(old, 100)
+
+
 def test_paired_comparisons_and_macro_weighting():
     cases = [
         dict(axis="unseen", label=str(i), rid=rid, group=str(rid))
@@ -102,3 +119,31 @@ def test_resume_paired_benchmark_after_interruption(tmp_path, monkeypatch):
     run_all()
     assert calls == ["a", "b", "b"]
     assert path.read_text() == "a\nb\n"
+
+
+def test_v2_acceptance_runs_four_panels_with_the_sharded_benchmark_settings(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    import yaml
+
+    from craftzero.cli.main import build_parser
+    from craftzero.pipeline.evaluation import run_benchmark
+
+    steps = yaml.safe_load(Path("configs/acceptance_v2.yaml").read_text())["steps"]
+    cases = steps[1]
+    assert cases["dataset"] == "v2"
+    panels = [s for s in steps if s["command"] == "evaluate"]
+    assert [p["panel"] for p in panels] == ["val_7x", "test", "test_eye", "test_hard"]
+    for s in panels:
+        assert s["scenarios"] == cases["out"] and s["models"] is None
+        assert (s["seeds"], s["sims"], s["threads"], s["serial_lat_seeds"]) == (300, 512, 8, 0)
+    assert steps[-1]["inputs"] == [p["out"] for p in panels]
+    assert build_parser().parse_args(["evaluate", "--serial-lat-seeds", "0"]).serial_lat_seeds == 0
+
+    def check(args, **kwargs):
+        assert args[args.index("--serial-lat-seeds") + 1] == "0"
+        Path(args[-1]).write_text("ok\n")
+
+    monkeypatch.setattr(subprocess, "run", check)
+    run_benchmark("bench", "model", [{"label": "a"}], tmp_path / "out.jsonl", 300, 512, 8, 0)
