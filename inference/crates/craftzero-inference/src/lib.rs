@@ -2,6 +2,7 @@
 mod options;
 #[cfg(test)]
 mod tests;
+mod trace;
 mod types;
 
 use std::{
@@ -20,14 +21,17 @@ use options::CreateOptions;
 use serde_json::{Value, json};
 use types::{CzAdvice, CzRequest};
 
-/// Version 2 adds `cz_create_json` and `cz_info_json`. Version 3 adds `cz_reset`.
-/// Version 1 structs are unchanged.
+/// Version 2 adds `cz_create_json` and `cz_info_json`. Version 3 adds `cz_reset` and
+/// `cz_trace`. Version 1 structs are unchanged.
 pub const ABI_VERSION: u32 = 3;
 
 pub struct Handle {
     engine: Mutex<InferenceEngine>,
     backend: Arc<dyn NeuralBackend>,
     info: Value,
+    /// Model, ABI and portable create options, written at the top of each trace file.
+    trace_engine: Value,
+    trace: Mutex<Option<trace::Tracer>>,
     #[cfg(feature = "catalog")]
     catalog: Option<craftzero_data::RaphaelCatalog>,
 }
@@ -138,6 +142,14 @@ pub unsafe extern "C" fn cz_info_json(handle: *const Handle, out: *mut *mut c_ch
 }
 
 impl Handle {
+    fn reset(&self) {
+        let mut engine = self.engine.lock().unwrap_or_else(|err| {
+            self.engine.clear_poison();
+            err.into_inner()
+        });
+        engine.reset();
+    }
+
     fn create(options: &CreateOptions) -> Result<Self, String> {
         let tuning = options.tuning()?;
         let table_free = options.table_free.unwrap_or(tuning.table_free);
@@ -179,6 +191,19 @@ impl Handle {
                 "tuning": tuning,
             },
         });
+        // Paths are machine-specific. A replay adds its own model path back.
+        let mut portable = serde_json::to_value(options).map_err(|e| e.to_string())?;
+        if let Some(map) = portable.as_object_mut() {
+            for key in ["model", "catalog", "cache_dir"] {
+                map.remove(key);
+            }
+        }
+        let trace_engine = json!({
+            "model": Path::new(&options.model).file_name().map(|n| n.to_string_lossy()),
+            "sha256": backend.model_info().sha256,
+            "abi": ABI_VERSION,
+            "options": portable,
+        });
         let engine = InferenceEngine::new_with_cache(
             backend.clone(),
             options.sims,
@@ -191,6 +216,8 @@ impl Handle {
             engine: Mutex::new(engine),
             backend,
             info,
+            trace_engine,
+            trace: Mutex::new(None),
             #[cfg(feature = "catalog")]
             catalog,
         })
@@ -274,8 +301,55 @@ pub unsafe extern "C" fn cz_advise_json(
         let out = unsafe { out.as_mut() }.ok_or("null JSON output")?;
         *out = ptr::null_mut();
         let h = unsafe { handle.as_ref() }.ok_or("null handle")?;
-        let req = serde_json::from_str(unsafe { input(request)? }).map_err(|e| e.to_string())?;
-        *out = owned(serde_json::to_string(&h.run(&req)?).map_err(|e| e.to_string())?);
+        let text = unsafe { input(request)? };
+        let advise = || -> Result<String, String> {
+            let req = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            serde_json::to_string(&h.run(&req)?).map_err(|e| e.to_string())
+        };
+        let mut tracer = h.trace.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = match tracer.as_mut() {
+            None => advise(),
+            Some(t) => {
+                let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));
+                if t.starts_craft(&value) {
+                    h.reset();
+                    t.open(&value, &h.trace_engine);
+                }
+                let result = advise();
+                t.record(value, result.as_deref().map_err(String::as_str));
+                result
+            }
+        };
+        *out = owned(result?);
+        Ok(())
+    })
+}
+
+/// # Safety
+/// handle must be live for the call. dir and client must be null or UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cz_trace(
+    handle: *const Handle,
+    dir: *const c_char,
+    keep: u32,
+    client: *const c_char,
+) -> *mut c_char {
+    boundary(|| {
+        let h = unsafe { handle.as_ref() }.ok_or("null handle")?;
+        let dir = unsafe { optional(dir)? };
+        let client = unsafe { optional(client)? }.unwrap_or_default().to_owned();
+        let mut tracer = h.trace.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match (dir, tracer.as_mut()) {
+            (None, _) => *tracer = None,
+            (Some(dir), current) => {
+                let keep = usize::try_from(keep).unwrap_or(trace::MAX_KEEP);
+                let next = trace::Tracer::new(dir.into(), keep, client);
+                match current {
+                    Some(t) => t.update(next),
+                    None => *tracer = Some(next),
+                }
+            }
+        }
         Ok(())
     })
 }
@@ -317,12 +391,7 @@ pub unsafe extern "C" fn cz_lookup_json(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cz_reset(handle: *const Handle) -> *mut c_char {
     boundary(|| {
-        let h = unsafe { handle.as_ref() }.ok_or("null handle")?;
-        let mut engine = h.engine.lock().unwrap_or_else(|err| {
-            h.engine.clear_poison();
-            err.into_inner()
-        });
-        engine.reset();
+        unsafe { handle.as_ref() }.ok_or("null handle")?.reset();
         Ok(())
     })
 }

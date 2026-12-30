@@ -83,7 +83,20 @@ python inference/scripts/sign_model.py /path/to/model.safetensors --version <N> 
 - `cz_abi_version()` 返回 3。v2 新增 `cz_create_json` 和 `cz_info_json`，v3 新增 `cz_reset`，v1 的结构体和函数不变。先用 `cz_create` 或 `cz_create_json` 创建实例，再调用 `cz_advise`。结构体不经过 JSON。请求和输出在 x64 上分别是 136 和 24 字节。返回的 action 为 -1 时没有动作。
 - `cz_advise_json` 可获取候选动作、模型评分和元数据。请求格式见 [JSON 接口](api.md#cz_advise_json)，要求显式传入正整数 `recipe.rlvl` 和布尔值 `recipe.is_cosmic`。
 - `cz_info_json` 返回模型元数据、解析后的选项和 `status`，用于启动自检。
-- 实例在请求之间保留各制作的搜索树、按配方准备的场景和后台探测，随机数也跨制作共用。`cz_reset`（C# 为 `Reset()`）清空这些状态并重置随机数，之后的回答与新建实例一致，模型不重新加载。要让记录的请求能单独重放，在每次制作的第一个请求前调用一次。
+- 实例在请求之间保留各制作的搜索树、按配方准备的场景和后台探测，随机数也跨制作共用。`cz_reset`（C# 为 `Reset()`）清空这些状态并重置随机数，之后的回答与新建实例一致，模型不重新加载。
+- `cz_trace(handle, dir, keep, client)`（C# 为 `Trace(dir, keep, client)`）把之后每次 `cz_advise_json` 调用记录到 `dir`，传空 `dir` 停止记录。遇到新的 `craft_id` 时先 `cz_reset`，再新建 `<UTC yyyyMMdd-HHmmss-fff>Z-<recipe_id>.jsonl`，并删除 `dir` 中超出 `keep` 个的最旧 `.jsonl`（0 表示 50，最多 1000），其他文件不动。每行写完直接交给系统，宿主崩溃时也能保留之前的调用。`cz_advise` 的结构体调用不记录。目录不可写时只丢失记录，不影响推理。
+
+### 记录格式
+
+第一行描述引擎：`v`（格式版本 1）、`client`、`time`（UTC）、`model`（文件名）、`sha256`、`abi` 和 `options`（`cz_create_json` 选项，去掉 `model`、`catalog`、`cache_dir` 路径）。之后每行是一次调用，按调用顺序排列：
+
+```json
+{"t":397,"req":{"craft_id":"...","recipe":{},"state":{}},"res":{"action":4,"candidates":[]}}
+{"t":417,"req":{"state":{"step":2}},"res":{"elapsed_ms":13.5,"heads":{"value":0.69}}}
+{"t":430,"req":{},"err":"..."}
+```
+
+`t` 是距文件开始的毫秒数。`req` 和 `res` 只写与本文件上一次请求或回答相比变化的部分：对象逐键递归比较，数组和其他值整体替换，第一次调用写完整内容。失败时以 `err` 代替 `res`，不是 JSON 的请求原样记为字符串。请求和回答都不会删去键，所以把每行依次合并进上一次的值，就能还原原样的请求和回答。用 `options` 加上本机模型路径新建实例，再按顺序重发还原后的请求，即可复现该次制作。无表模式的证书探测在后台线程运行，个别回合可能因时序不同而出现差异。
 - `cz_lookup_json` 接受例如 `{"recipe_id":37391,"level":100}` 的过滤条件，返回 matches 和 total。需启用 catalog 并在创建时指定文件路径。即便加载了目录，推理仍直接使用传入的配方。
 - 创建、查询和推理成功时返回空指针。失败时返回错误字符串。所有返回的错误和 JSON 字符串都由调用方用 `cz_string_free` 释放一次。所有调用结束后用 `cz_destroy` 释放句柄。后台线程池可能继续存活，DLL 应保留到进程退出。
 - 使用可信权重和配方快照。调用方负责遵守指针、长度和生命周期约定。进程内推理与宿主共享内存及资源。

@@ -1,8 +1,8 @@
 use craftzero_search::SearchTuning;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// `cz_create_json` options. Only `model` is required.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateOptions {
     /// Model weights (`.safetensors`).
