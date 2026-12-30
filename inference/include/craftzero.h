@@ -98,7 +98,7 @@ typedef struct CzAdvice {
  * Keep the library loaded for process lifetime (background solver workers).
  *
  * cz_create_json takes a JSON object. Only "model" is required:
- *   {"model": "craftzero-v2-1230.safetensors", "catalog": null, "cache_dir": null,
+ *   {"model": "<model>.safetensors", "catalog": null, "cache_dir": null,
  *    "cache_max_mb": 2048, "threads": 1, "sims": 512, "table_free": <build preset>,
  *    "table_free_nodes": 200000, "confident_budget": null, "low_value_threshold": null,
  *    "uncertain_escape": false, "reuse_counts_toward_budget": false}

@@ -27,7 +27,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 The output is `inference/target/release/craftzero_inference.dll` (`libcraftzero_inference.so` on Linux). Builds with `v8-tablefree-default` use table-free mode by default, so an instance needs only the weights path:
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"<model>.safetensors\"}");
 Console.WriteLine(engine.InfoJson());
 ```
 

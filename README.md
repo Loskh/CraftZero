@@ -27,7 +27,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 产物为 `inference/target/release/craftzero_inference.dll`（Linux 为 `libcraftzero_inference.so`）。`v8-tablefree-default` 构建默认使用无表模式，创建实例时只需给出权重路径：
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"<model>.safetensors\"}");
 Console.WriteLine(engine.InfoJson());
 ```
 
