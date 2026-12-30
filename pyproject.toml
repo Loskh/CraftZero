@@ -1,7 +1,7 @@
 [project]
 name = "craftzero"
-version = "0.1.0"
-description = "FFXIV 7.x Expert Crafting AI — Rust Inference Engine v1 + Python Datagen & Training"
+version = "2.0.0"
+description = "FFXIV 7.x crafting AI: cz-policy-v2 champion training, table-free Rust inference and paired evaluation"
 readme = "README.md"
 requires-python = ">=3.11"
 

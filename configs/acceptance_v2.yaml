@@ -1,0 +1,25 @@
+# Set models to [reference.safetensors, candidate.safetensors] after freezing the candidate.
+# For 128-step shard-resumable 4-panel paired evaluation, see docs/evaluation-en.md.
+steps:
+  - {command: prepare, out: runs/acceptance-v2}
+  - {command: scenarios, dataset: v2, out: &cases runs/acceptance-v2/cases}
+  - &paired
+    command: evaluate
+    models: null
+    scenarios: *cases
+    sims: 512
+    seeds: 300
+    threads: 8
+    serial_lat_seeds: 0
+    panel: val_7x
+    out: runs/acceptance-v2/val_7x
+  - {<<: *paired, panel: test, out: runs/acceptance-v2/test}
+  - {<<: *paired, panel: test_eye, out: runs/acceptance-v2/test_eye}
+  - {<<: *paired, panel: test_hard, out: runs/acceptance-v2/test_hard}
+  - command: report
+    inputs:
+      - runs/acceptance-v2/val_7x
+      - runs/acceptance-v2/test
+      - runs/acceptance-v2/test_eye
+      - runs/acceptance-v2/test_hard
+    out: runs/acceptance-v2/report

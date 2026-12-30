@@ -1,0 +1,28 @@
+# Quick check of the cz-policy-v2 pipeline: build, V2 cases, two PPO updates of a
+# 512x4 network at 128 steps, export. The weights are not useful for play.
+# Run from the repository root with a fresh runs/champion-v2-smoke:
+#   uv run --no-sync craftzero run --config configs/champion_v2_smoke.yaml
+# `device: cpu` needs no GPU. Set it to cuda to exercise the GPU path.
+steps:
+  - {command: prepare, out: runs/champion-v2-smoke}
+  - {command: scenarios, dataset: v2, out: runs/champion-v2-smoke/cases}
+  - command: learn-policy
+    scenarios: runs/champion-v2-smoke/cases
+    out: runs/champion-v2-smoke/ppo
+    schema: cz-policy-v2
+    width: 512
+    blocks: 4
+    value_hidden: 256
+    max_steps: 128
+    device: cpu
+    seed: 20270321
+    envs: 64
+    horizon: 16
+    batch: 512
+    epochs: 1
+    updates: 2
+    save_every: 2
+    eval_seeds: 0
+  - command: export-policy
+    model: runs/champion-v2-smoke/ppo/policy-000002.pt
+    out: runs/champion-v2-smoke/policy.safetensors

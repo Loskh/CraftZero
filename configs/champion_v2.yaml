@@ -1,0 +1,379 @@
+# CraftZero V2 champion: v2r_xp04_nj025_750
+#
+# This file is a specification of the training run, not input for `craftzero run`
+# (that runner does not execute the scripts in stages 1f, 2 and 4).
+# Commands: docs/reproduce.md (docs/reproduce-en.md). Source of every value and
+# hash: docs/champion/lineage.json.
+#
+# A learn-policy stage takes `ppo_common`, then its own `args`. Keys are CLI
+# flags with `_` written for `-`. Options that are not listed keep CLI defaults.
+# `--width`, `--blocks` and `--value-hidden` only apply without `--init`, so the
+# 512x4 network created in stage 1a is carried through every later stage.
+
+champion:
+  name: v2r_xp04_nj025_750
+  schema: cz-policy-v2
+  width: 512
+  blocks: 4
+  value_hidden: 256
+  parameters: 2.36M
+  max_steps: 128
+  safetensors_sha256: 85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d
+  pt_sha256: 2edb2ac1f41a077c2e5fa35b989f56a05689badcc0c9199f37fcf35e62134db0
+
+dataset:
+  version: v2
+  seed: 2026
+  sizes: {train: 6000, val: 619, val_eye: 8, test: 682, test_eye: 10, test_hard: 54}
+  freeze_sha: ec30f6dbb033b7b42ed842cb56f04bfbf0ec8fc67c13fb56512129f2e00927a0
+
+ppo_common: &ppo_common
+  scenarios: runs/coverage-v2/cases
+  schema: cz-policy-v2
+  device: cuda
+  max_steps: 128
+  batch: 8192
+  epochs: 3
+  clip: 0.2
+  quality_ceiling: 1.18
+  win_bce_weight: 0.6
+  eval_base: 400000
+
+stages:
+  # Stage 0: materialize the frozen V2 cases.
+  - id: stage0_cases
+    tool: craftzero scenarios
+    args: {dataset: v2, out: runs/coverage-v2/cases}
+
+  # Stages 1a-1e: PPO from random weights.
+  - id: stage1a_s1
+    tool: craftzero learn-policy
+    args:
+      <<: *ppo_common
+      out: runs/v2b-512x4-s1
+      width: 512
+      blocks: 4
+      value_hidden: 256
+      precision: fp32
+      seed: 20270321
+      envs: 4096
+      horizon: 32
+      updates: 1280
+      anneal: 1280
+      save_every: 160
+      eval_seeds: 16
+      lr: 3.8e-4
+      max_lr: 8.0e-4
+      min_lr: 4.0e-5
+      kl: 0.012
+      entropy: 0.016
+      end_entropy: 0.004
+      gae: 0.95
+      difficulty: 0.15
+      ramp: 500
+      synthetic: 0.75
+      leveling: 0.22
+      long_progress: 0.14
+      step_cost: 0.0015
+      bust_penalty: 0.0
+      miss_penalty: 0.0
+
+  - id: stage1b_s2
+    tool: craftzero learn-policy
+    args:
+      <<: *ppo_common
+      init: runs/v2b-512x4-s1/policy-001280.pt
+      out: runs/v2b-512x4-s2
+      precision: bf16
+      seed: 20270322
+      envs: 2048
+      horizon: 64
+      updates: 2400
+      anneal: 2400
+      save_every: 200
+      eval_seeds: 24
+      lr: 1.6e-4
+      max_lr: 2.8e-4
+      min_lr: 2.5e-5
+      kl: 0.0045
+      entropy: 0.004
+      end_entropy: 0.001
+      gae: 0.96
+      difficulty: 1.0
+      ramp: 500
+      synthetic: 0.72
+      leveling: 0.22
+      long_progress: 0.14
+      step_cost: 0.0035
+      bust_penalty: 0.25
+      miss_penalty: 0.6
+
+  - id: stage1c_s3
+    tool: craftzero learn-policy
+    args:
+      <<: *ppo_common
+      init: runs/v2b-512x4-s2/policy-002400.pt
+      out: runs/v2b-512x4-s3
+      precision: bf16
+      seed: 20270323
+      envs: 2048
+      horizon: 64
+      updates: 2800
+      anneal: 2800
+      save_every: 200
+      eval_seeds: 24
+      lr: 7.0e-5
+      max_lr: 1.2e-4
+      min_lr: 1.5e-5
+      kl: 0.002
+      entropy: 0.0014
+      end_entropy: 0.0004
+      gae: 0.96
+      difficulty: 1.0
+      ramp: 500
+      synthetic: 0.72
+      leveling: 0.22
+      long_progress: 0.14
+      step_cost: 0.0028
+      bust_penalty: 0.15
+      miss_penalty: 1.0
+
+  - id: stage1d_s4
+    tool: craftzero learn-policy
+    args:
+      <<: *ppo_common
+      init: runs/v2b-512x4-s3/policy-002800.pt
+      out: runs/v2b-512x4-s4
+      precision: bf16
+      seed: 20270324
+      envs: 2048
+      horizon: 64
+      updates: 2800
+      anneal: 2800
+      save_every: 200
+      eval_seeds: 24
+      lr: 5.5e-5
+      max_lr: 9.5e-5
+      min_lr: 1.0e-5
+      kl: 0.002
+      entropy: 0.001
+      end_entropy: 0.00025
+      gae: 0.96
+      difficulty: 1.0
+      ramp: 500
+      synthetic: 0.7
+      leveling: 0.2
+      long_progress: 0.12
+      step_cost: 0.0025
+      bust_penalty: 0.2
+      miss_penalty: 1.15
+      condition_dropout: 0.3
+
+  - id: stage1e_s5
+    tool: craftzero learn-policy
+    use_checkpoint: runs/v2b-512x4-s5/policy-001200.pt
+    args:
+      <<: *ppo_common
+      init: runs/v2b-512x4-s4/policy-002800.pt
+      out: runs/v2b-512x4-s5
+      precision: bf16
+      seed: 20270325
+      envs: 2048
+      horizon: 64
+      updates: 2400
+      anneal: 2400
+      save_every: 200
+      eval_seeds: 24
+      lr: 4.0e-5
+      max_lr: 6.0e-5
+      min_lr: 8.0e-6
+      kl: 0.0014
+      entropy: 0.0009
+      end_entropy: 0.0002
+      gae: 0.96
+      difficulty: 1.0
+      ramp: 500
+      synthetic: 0.72
+      leveling: 0.2
+      long_progress: 0.12
+      step_cost: 0.0036
+      bust_penalty: 0.3
+      miss_penalty: 1.0
+      condition_dropout: 0.45
+
+  # Stage 1f: fit the Trained Eye opening logit (Train only), then export.
+  - id: stage1f_opening
+    tool: scripts/policy_opening.py
+    cases_sha: 2b07913a415bfe347c0a6edf66046e34b07a551803246becfad48d3a5441f2f8
+    args:
+      scenarios: runs/coverage-v2/cases
+      init: runs/v2b-512x4-s5/policy-001200.pt
+      out: runs/v2b-512x4-h5
+      max_steps: 128
+      seed: 20270103
+      synthetic: 2048
+      base: 710000
+      seeds: 16
+      chunk: 4
+      steps: 600
+      lr: 0.04
+      risk_weight: 25.0
+    export: {model: runs/v2b-512x4-h5/policy.pt, out: runs/v2b-512x4-h5/policy.safetensors}
+
+  # Stage 2: collect search trajectories on Train and compile them (xp02).
+  - id: stage2_xp02
+    tool: scripts/exit_collect_v2.py, scripts/exit_train_v2.py compile
+    # The screen settings that picked the 575 cases are not in lineage.json.
+    model: runs/v2b-512x4-h5/policy.safetensors
+    collect:
+      common: {games: 24, sims: 512, nodes: 25000, tuning: {}}
+      batches:
+        - {name: batch1, base: 3100000}
+        - {name: batch2_ext, base: 3500000}
+    compiled:
+      out: runs/xp02-v2b/xp02_575.npz
+      dataset_sha: b9e7e37d4930be5705f6870a64540763368ed6e1d9d6f63f4603ba617dda07fd
+      shards: 575
+      pairs: 13800
+      groups: 115
+      total_states: 1149028
+      search_states: 576158
+      outcome_pairs: {both_win: 9978, both_lose: 2319, rescued: 953, dropped: 550}
+
+  # Stage 3: PPO with auxiliary search distillation.
+  - id: stage3_v2h
+    tool: craftzero learn-policy
+    use_checkpoint: runs/v2h-ppg-clean/v2h_ppg_v2b/policy-000750.pt  # v2h_ppg_750
+    checkpoint_sha256: d9ce63acd3dac6edbab9bd010c80166a766d74386fae022fe3d3f42473b3f159
+    export: {model: runs/v2h-ppg-clean/v2h_ppg_v2b/policy-000750.pt, out: runs/v2h-ppg-clean/v2h_ppg_750.safetensors}
+    args:
+      <<: *ppo_common
+      init: runs/v2b-512x4-h5/policy.pt
+      out: runs/v2h-ppg-clean/v2h_ppg_v2b
+      precision: bf16
+      seed: 20270901
+      envs: 2048
+      horizon: 64
+      updates: 1000
+      anneal: 1000
+      save_every: 250
+      eval_seeds: 8
+      lr: 2.5e-5
+      max_lr: 4.0e-5
+      min_lr: 6.0e-6
+      kl: 0.0014
+      entropy: 0.0005
+      end_entropy: 0.00015
+      gae: 0.96
+      difficulty: 1.0
+      ramp: 1
+      synthetic: 0.72
+      leveling: 0.2
+      long_progress: 0.12
+      step_cost: 0.0036
+      bust_penalty: 0.3
+      miss_penalty: 1.0
+      condition_dropout: 0.45
+      exit_dataset: runs/xp02-v2b/xp02_575.npz
+      exit_pi_weight: 0.06
+      exit_val_weight: 0.0
+      exit_batch: 1024
+      exit_steps: 16
+      exit_rescued_weight: 3.0
+      exit_anchor_kl: 0.35
+
+  # Stage 4: collect again with the stage 3 model and serving-style tuning (xp04).
+  - id: stage4_xp04
+    tool: scripts/exit_collect_v2.py, scripts/exit_train_v2.py compile
+    model: runs/v2h-ppg-clean/v2h_ppg_750.safetensors
+    collect:
+      common:
+        games: 24
+        sims: 512
+        nodes: 25000
+        record_top_actions: true
+        tuning: {co_root_passthrough: true, handoff_probe_nodes: 25000, handoff_reactive_excellent: true, horizon_prior_min: 0.3, horizon_scale: 4.0}
+      batches:
+        - {name: batch1, base: 3300000}
+    compiled:
+      out: runs/xp04-v6/xp04_575.npz
+      dataset_sha: 819b7ea68b0c9196eb0bb23f85ba61930e69e3f7cd5919a65d050317d556c824
+      shards: 575
+      pairs: 13800
+      groups: 82
+      total_states: 1352120
+      search_states: 680666
+      outcome_pairs: {both_win: 9010, both_lose: 3048, rescued: 1138, dropped: 604}
+
+  # Stage 5: the champion.
+  - id: stage5_champion
+    tool: craftzero learn-policy
+    use_checkpoint: runs/v2r-xp04-nj025/policy-000750.pt
+    export: {model: runs/v2r-xp04-nj025/policy-000750.pt, out: runs/v2r-xp04-nj025/v2r_xp04_nj025_750.safetensors}
+    args:
+      <<: *ppo_common
+      init: runs/v2h-ppg-clean/v2h_ppg_v2b/policy-000750.pt
+      out: runs/v2r-xp04-nj025
+      precision: bf16
+      seed: 20271241
+      envs: 2048
+      horizon: 64
+      updates: 750
+      anneal: 750
+      save_every: 250
+      eval_seeds: 8
+      lr: 2.5e-5
+      max_lr: 4.0e-5
+      min_lr: 6.0e-6
+      kl: 0.0014
+      entropy: 0.0005
+      end_entropy: 0.00015
+      gae: 0.96
+      difficulty: 1.0
+      ramp: 1
+      synthetic: 0.72
+      leveling: 0.2
+      long_progress: 0.12
+      step_cost: 0.0036
+      bust_penalty: 0.3
+      miss_penalty: 1.0
+      condition_dropout: 0.45
+      normal_jitter: 0.25
+      exit_dataset: runs/xp04-v6/xp04_575.npz
+      exit_pi_weight: 0.06
+      exit_val_weight: 0.0
+      exit_batch: 1024
+      exit_steps: 16
+      exit_rescued_weight: 3.0
+      exit_anchor_kl: 0.35
+      exit_target_temp: 1.0
+
+  # Stage 6: evaluate and serve with the table-free preset.
+  - id: stage6_bench
+    tool: craftzero-bench
+    features: [v8-tablefree-default]
+    panels: [val_7x, test_eye, test_hard, test]
+    seeds: 300
+    budgets: [0, 512]
+  - id: stage6_serve
+    tool: craftzero-serve
+    features: [long-crafts, v8-tablefree-default]
+    runtime_flags: [--table-free, --model]
+    preset_v8_tablefree:
+      co_root_passthrough: true
+      horizon_scale: 4.0
+      horizon_prior_min: 0.3
+      table_free: true
+      table_free_handoff_nodes: 200000
+      handoff_reactive_excellent: true
+      uncertain_root_threshold: 0.75
+      interior_prior_temp: 1.6
+      fpu_reduction: 0.05
+      gumbel_max_considered: 24
+    # Optional lower-cost preset: the values above plus these.
+    fast_pareto_extra:
+      flags: [--confident-budget, "64", --low-value-threshold, "0.03"]
+      confident_budget: 64
+      confident_prior: 0.85
+      confident_value: 0.96
+      low_value_threshold: 0.03

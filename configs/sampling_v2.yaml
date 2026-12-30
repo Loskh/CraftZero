@@ -1,0 +1,17 @@
+# One full V2 cycle. All counts include the exact reference configurations.
+seed: 2026
+base: 4000
+same_level:
+  50:  {regular: 140}
+  60:  {regular: 180}
+  70:  {regular: 180}
+  80:  {regular: 175, expert: 350}
+  90:  {regular: 175, expert: 400}
+  100: {regular: 100, expert: 300}
+# Relative weights within the added block, after eligibility and gear exclusions.
+gear: {unmelded: 6, mixed: 9, scrip: 10, safe_slots: 15, budget: 15, overmeld: 20, era_bis: 25}
+food: {none: 30, meal: 30, both: 40}
+specialist: 0.20
+# Minimum imported signature count in each evaluation stratum. V1 holdouts stay put.
+holdout: {val: 1, test: 1}
+historical_expert_test: 2

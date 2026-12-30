@@ -1,13 +1,33 @@
 {
-  "version": 44,
-  "filename": "exit44_soup.safetensors",
-  "size": 15060383,
-  "sha256": "98a499591031e8ea509fdd6dde1a6556e2fc12c9879144ad5c4a2ec7b8c7a918",
-  "schema": "cz-v4.1",
-  "encoder": "C",
-  "input_dim": 131,
+  "version": 45,
+  "filename": "v2r_xp04_nj025_750.safetensors",
+  "size": 9435621,
+  "sha256": "85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d",
+  "signature_note": "Unsigned in source tree; sign with Ed25519 release key before publishing via updater.",
+  "schema": "cz-policy-v2",
+  "encoder": "policy128_v2",
+  "input_dim": 128,
   "num_actions": 38,
   "rules_version": "7.x-20261226.1",
   "min_abi_version": 1,
-  "signature": "HNPbdjKfR4qVGK0WH2AtTI6a6YIq/EHMSYMnE7tofbOImHDTQ0LaZit8E/zuliRn+eVeZcEV/Yk0t1AGaXlUtg4aXCQ78p8wZUE2Jn2ju2bRumUEY/DVMo+5Iw/wC6QhtAEoe7iIS2HsGGDIMOGLDj4wrsDY6NSgsWMcc7xZKKnKjYLKUgAI8YybW018eh7SXe2t/I41mi1sPlKepKcKCm9AMTEl4mH+P0NoUiYYHVmGqTR/DKN6eNqo19Sywcqf6IJ+Zf2cMWmFemMLTSdqLXbZDkjFqivwywN8ttWUcF4k6fKTDaRpVZi1l40KDkNbHF0dFt0vld7JheUzqU69on10w6rh0PTPSaDQw/kOpw5PoS11rK1ZXTVHPUXB4yLfA6lqcZqPM0EUrmMhQFvYeKw2KIh4WJfDEiIptSYQsUFMKE0ym9ysH8fgohv35G+RRYmG2haEdVqLkBj/0kzL0V/2YZOum1zq078pPY7j08eBxjTQNjIsN/R5D3qNk22g"
+  "architecture": {
+    "width": 512,
+    "blocks": 4,
+    "value_hidden": 256
+  },
+  "max_steps": 128,
+  "historical_v1_reference": {
+    "note": "exit44_soup is the V1 reference baseline only. It is not the current model.",
+    "version": 44,
+    "filename": "exit44_soup.safetensors",
+    "size": 15060383,
+    "sha256": "98a499591031e8ea509fdd6dde1a6556e2fc12c9879144ad5c4a2ec7b8c7a918",
+    "schema": "cz-v4.1",
+    "encoder": "C",
+    "input_dim": 131,
+    "num_actions": 38,
+    "rules_version": "7.x-20261226.1",
+    "min_abi_version": 1,
+    "signature": "HNPbdjKfR4qVGK0WH2AtTI6a6YIq/EHMSYMnE7tofbOImHDTQ0LaZit8E/zuliRn+eVeZcEV/Yk0t1AGaXlUtg4aXCQ78p8wZUE2Jn2ju2bRumUEY/DVMo+5Iw/wC6QhtAEoe7iIS2HsGGDIMOGLDj4wrsDY6NSgsWMcc7xZKKnKjYLKUgAI8YybW018eh7SXe2t/I41mi1sPlKepKcKCm9AMTEl4mH+P0NoUiYYHVmGqTR/DKN6eNqo19Sywcqf6IJ+Zf2cMWmFemMLTSdqLXbZDkjFqivwywN8ttWUcF4k6fKTDaRpVZi1l40KDkNbHF0dFt0vld7JheUzqU69on10w6rh0PTPSaDQw/kOpw5PoS11rK1ZXTVHPUXB4yLfA6lqcZqPM0EUrmMhQFvYeKw2KIh4WJfDEiIptSYQsUFMKE0ym9ysH8fgohv35G+RRYmG2haEdVqLkBj/0kzL0V/2YZOum1zq078pPY7j08eBxjTQNjIsN/R5D3qNk22g"
+  }
 }

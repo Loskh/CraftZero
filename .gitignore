@@ -1,8 +1,12 @@
 # Build / runtime artifacts
 target/
 inference/target/
+inference/target128/
 dist/
 build/
+# Preserve local outputs of the retired Windows extension.
+/act-extension/bin/
+/act-extension/obj/
 cache/
 runs/
 logs/
@@ -38,3 +42,9 @@ scratch/
 .DS_Store
 tests/oracle/node_modules/
 tests/oracle/package-lock.json
+
+# Local agent workspace & extra build/env dirs
+.agents/
+.venv*/
+inference/target*/
+inference/portable/
