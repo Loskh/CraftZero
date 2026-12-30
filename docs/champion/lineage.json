@@ -1,6 +1,7 @@
 {
   "champion": {
-    "name": "v2r_xp04_nj025_750",
+    "name": "craftzero-v2-1230",
+    "training_name": "v2r_xp04_nj025_750",
     "schema": "cz-policy-v2",
     "architecture": {
       "width": 512,

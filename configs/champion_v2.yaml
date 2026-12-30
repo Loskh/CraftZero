@@ -1,4 +1,4 @@
-# CraftZero V2 champion: v2r_xp04_nj025_750
+# CraftZero V2 champion: craftzero-v2-1230
 #
 # This file is a specification of the training run, not input for `craftzero run`
 # (that runner does not execute the scripts in stages 1f, 2 and 4).
@@ -11,7 +11,7 @@
 # 512x4 network created in stage 1a is carried through every later stage.
 
 champion:
-  name: v2r_xp04_nj025_750
+  name: craftzero-v2-1230
   schema: cz-policy-v2
   width: 512
   blocks: 4
@@ -309,7 +309,7 @@ stages:
   - id: stage5_champion
     tool: craftzero learn-policy
     use_checkpoint: runs/v2r-xp04-nj025/policy-000750.pt
-    export: {model: runs/v2r-xp04-nj025/policy-000750.pt, out: runs/v2r-xp04-nj025/v2r_xp04_nj025_750.safetensors}
+    export: {model: runs/v2r-xp04-nj025/policy-000750.pt, out: runs/v2r-xp04-nj025/craftzero-v2-1230.safetensors}
     args:
       <<: *ppo_common
       init: runs/v2h-ppg-clean/v2h_ppg_v2b/policy-000750.pt
