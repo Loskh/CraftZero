@@ -1,0 +1,10 @@
+{
+  "raphael_v6": {
+    "wall_s": 31.785,
+    "peak_rss_mib": 1433.5
+  },
+  "v8_zero_table_200k": {
+    "wall_s": 4.088,
+    "peak_rss_mib": 112.5
+  }
+}

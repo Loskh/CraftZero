@@ -1,0 +1,67 @@
+{
+  "ALL_619": {
+    "wins": 9690,
+    "games": 9904,
+    "rate": 0.978393,
+    "vs_v2h_v6_w": 18,
+    "vs_0tbl_esc_w": 0,
+    "ci_lo_pp": 0.0,
+    "ci_hi_pp": 0.3736,
+    "bust": 21,
+    "lg": 0,
+    "h128": 5,
+    "sims": 4289.0
+  },
+  "expert_recipe=0": {
+    "wins": 8063,
+    "games": 8192,
+    "rate": 0.984253,
+    "vs_v2h_v6_w": 13,
+    "vs_0tbl_esc_w": 0,
+    "ci_lo_pp": -0.0122,
+    "ci_hi_pp": 0.3418,
+    "bust": 21,
+    "lg": 0,
+    "h128": 0,
+    "sims": 2511.6
+  },
+  "expert_recipe=1": {
+    "wins": 1627,
+    "games": 1712,
+    "rate": 0.95035,
+    "vs_v2h_v6_w": 5,
+    "vs_0tbl_esc_w": 0,
+    "ci_lo_pp": -0.3505,
+    "ci_hi_pp": 0.993,
+    "bust": 0,
+    "lg": 0,
+    "h128": 5,
+    "sims": 12794.0
+  },
+  "use_delineations=1": {
+    "wins": 2374,
+    "games": 2384,
+    "rate": 0.995805,
+    "vs_v2h_v6_w": -3,
+    "vs_0tbl_esc_w": 0,
+    "ci_lo_pp": -0.3775,
+    "ci_hi_pp": 0.0419,
+    "bust": 0,
+    "lg": 0,
+    "h128": 0,
+    "sims": 3211.6
+  },
+  "GoodOmen": {
+    "wins": 972,
+    "games": 1056,
+    "rate": 0.920455,
+    "vs_v2h_v6_w": 4,
+    "vs_0tbl_esc_w": 0,
+    "ci_lo_pp": -0.6629,
+    "ci_hi_pp": 1.5152,
+    "bust": 0,
+    "lg": 0,
+    "h128": 5,
+    "sims": 17508.4
+  }
+}

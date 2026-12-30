@@ -2,104 +2,86 @@
 
 **简体中文** | [English](README_EN.md)
 
-CraftZero 是一个面向《最终幻想14》生产序贯决策的研究项目，结合了**校准离散随机模拟器**、**Raphael 确定性上下界证书**、**多配方条件化分解价值残差网络（ResNet-MLP）** 与 **Gumbel Sequential Halving 随机树搜索（Chance-Node MCTS）**，并由专家迭代（Expert Iteration, ExIt）驱动训练。
+CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离散随机模拟器、纯网络策略/价值模型和随机树搜索（Chance-Node MCTS）。
 
-> [!NOTE]
-> 在仓库根目录运行 `uv run craftzero run --config configs/smoke.yaml`，即可从无权重采数开始，验证训练、ExIt 回放、导出与 Rust 配对评测。完整步骤、数据来源和 512 搜索预算下的验收方法见[训练与复现指南](docs/training.md)。
+## V2 冠军模型：`v2r_xp04_nj025_750`
 
----
+| 项目 | 值 |
+| --- | --- |
+| 协议 | `cz-policy-v2`：严格时齐的纯 MDP 编码（`x[15] = 0`，`x[57] = 0`） |
+| 网络 | 固定 512×4，`value_hidden = 256`，约 236 万参数 |
+| 步数上限 | 128 |
+| 收尾 | 无表确定性接管（`--table-free`），不构建 Raphael DP 表 |
+| 权重 SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-## 算法架构与工作原理
+权重文件 `v2r_xp04_nj025_750.safetensors` 随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
 
-FFXIV 的生产过程构成了典型的带约束有限步马尔可夫决策过程（Constrained Stochastic MDP）：状态转移包含非平稳的随机球色刷新、有成功率的动作以及限时增益机制。传统静态宏求解器难以应对庞大的随机分支空间，而纯神经网络策略缺乏硬性完结保证。CraftZero 采用**精确符号求解证书与神经引导随机树搜索协同**的双层决策架构：
+## 快速开始：运行推理服务
 
-```mermaid
-flowchart TD
-    State["当前状态 s_t<br/>(配方参数 · 工匠属性 · 进展/品质/耐久/CP/Buff/球色)"] --> Cert["符号精确求解与 O(1) 边界查表<br/>FinishSolver · QualityUpperBound · StepLowerBound"]
-    Cert --> Mask["安全动作掩码 (Safety Masking)<br/>过滤后继无法保证推满进展的动作 → 安全动作集 A_safe(s_t)"]
-    Mask --> Handoff{"严格确定性接管判定<br/>是否存在全分支稳过目标品质的路线<br/>或 |A_safe(s_t)| = 1？"}
-
-    Handoff -- "是 (确定性区间)" --> Det["确定性最优策略接管<br/>直接执行零风险保底路线"]
-    Handoff -- "否 (随机博弈区间)" --> MCTS["Gumbel Sequential Halving MCTS<br/>显式展开 Decision / Chance 节点"]
-
-    subgraph SearchLoop["随机树搜索与神经符号叶节点评估"]
-        MCTS --> Trans["校准离散随机状态转移模型<br/>动作成败分支 × 球色状态转移分布 + DAG 置换表 / 跨步树复用"]
-        Trans --> Enc["神经符号特征编码器<br/>盘面状态 + 球色先验 + 叶节点 O(1) 符号上下界特征"]
-        Enc --> Net["条件化残差网络 (ResNet-MLP)<br/>合法动作先验 π_θ + 分解价值头 (p_success, rem_steps, E[Q])"]
-        Net --> MCTS
-    end
-
-    Det --> Act["输出当前步最优动作 a_t*"]
-    MCTS --> Act
-```
-
-### 核心算法设计
-
-1. **校准离散随机环境建模**
-   精确对齐游戏内的整数截断进展/品质计算公式、跨职业统一制作动作、各球色状态的确定性与强制转移规则（如最高品质转低品质、好兆头转高品质、普通四球状态强制回退等）以及限时球色分布覆盖机制，并结合社区实测数据集按配方组校准专家与宇宙任务的球色转移先验。
-2. **$O(1)$ 符号求解证书与严格接管（Symbolic Certificates & Strict Handoff）**
-   扩展自 Raphael 的 `FinishSolver`、`QualityUpperBound` 与 `StepLowerBound` 精确动态规划表，在决策闭环中同时承担三项算法职责：
-   - **安全掩码（Safety Masking）**：一步前瞻校验动作后继的 `can_finish` 证书，从根源上消除作业进展不足导致的失败（零炸锅硬约束）；
-   - **神经符号特征注入**：将 $O(1)$ 查表所得的品质理论上界与最少剩余步数下界注入网络编码，提升跨配方与跨属性区间的价值估计泛化能力；
-   - **严格接管（Strict Handoff）**：一旦证书证明当前盘面在最坏球色序列下仍可稳达目标品质，立即切入确定性最优序列收尾，避免无谓的随机博弈。
-3. **多配方条件化分解价值网络（Decomposed-Value ResNet-MLP）**
-   采用融合盘面特征、球色先验与符号边界的轻量残差 MLP 架构。不同于单一标量价值回归，网络在输出带协同抑制掩码的策略先验 $\pi_\theta$ 的同时，显式预测三路**分解价值头（Decomposed Value Heads）**：达标概率 `p_success`、预计剩余步数 `rem_steps` 与期望品质比 `expected_quality_ratio`，再结合步数惩罚合成为搜索效用值。
-4. **Chance-Node Gumbel Sequential Halving 搜索**
-   针对低模拟预算下的多动作随机分支问题，搜索层在根节点使用无放回 Gumbel-Top-$k$ 采样与 Sequential Halving 逐轮折半分配预算，树内显式区分玩家动作节点（Decision Nodes）与环境随机节点（动作成败 × 球色刷新 Chance Nodes），配合有向无环图（DAG）置换表消除不同工序到达同一盘面的重复评估，并在相邻步之间复用已探索子树。
-
-关于纯 Rust SIMD 推理后端、Workspace Crate 划分与持久化求解表压缩缓存的工程细节，参见 [docs/architecture.md](docs/architecture.md)。
-
----
-
-## 进程内推理（FFI）
-
-[Hugging Face 模型仓库](https://huggingface.co/Loskh/CraftZero) 提供权重和签名清单。宿主负责下载和校验权重，将本地文件路径传给推理引擎。
-
-通过 [C 接口](inference/include/craftzero.h) 或 [C# 绑定](inference/bindings/CraftZero.cs) 直接传入配方、角色属性和当前盘面。需要外部配方查询时可启用 `catalog` 特性。构建命令、数据更新和调用示例见 [动态库接入指南](docs/native-inference.md)。
-
-## 推理服务与源码构建（`inference/`）
-
-### Windows 独立可执行程序运行
-
-从 [Releases](https://github.com/Loskh/CraftZero/releases) 获取预编译包 `craftzero-serve-win-x64.zip`（内置压缩配方目录，无 Python / PyTorch / CUDA 依赖），解压后保持可执行文件与 `.safetensors` 模型权重文件位于同一目录：
-
-- `craftzero-serve-avx2.exe` — `x86-64-v3`（AVX2/FMA）+ PGO + fat LTO（推荐主流现代 CPU 使用）
-- `craftzero-serve-avx512.exe` — `x86-64-v4`（AVX-512）+ PGO + fat LTO（适用于 AMD Zen 4/5 与支持 AVX-512 的 Intel CPU）
-- `craftzero-serve.exe` — 通用 `x86-64` + PGO + fat LTO（兼容所有 64 位 CPU）
-
-启动推理服务（默认监听 `http://127.0.0.1:8765`，持久化求解缓存默认位于 `<exe_dir>\cache\solver`）：
+需要支持 Rust 2024 edition 的工具链（1.85 或更新）。在仓库根目录构建：
 
 ```powershell
-.\craftzero-serve-avx2.exe
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
 ```
 
-状态检查与内置目录查询：
+启动服务。`--table-free` 和 `--model` **都必须在运行时传入**：编译特性只设定搜索预设，不会替你关闭 DP 表，也不会自动找到 V2 权重。
+
+```powershell
+inference/target/release/craftzero-serve --table-free --model <path>/v2r_xp04_nj025_750.safetensors
+```
 
 ```powershell
 curl http://127.0.0.1:8765/health
-curl "http://127.0.0.1:8765/recipes/lookup?recipe_id=36208"
 ```
 
-完整的 `POST /advise` HTTP 协议定义、动作枚举对照表及命令行参数说明见 [docs/serve-api.md](docs/serve-api.md)。
+`/health` 应返回 `"schema_version": "cz-policy-v2"` 和上面的 SHA-256，建议响应中的 `meta.max_steps` 应为 `128`。协议与参数见 [HTTP 接口](docs/serve-api.md)。服务默认把请求和决策写入 `logs/serve/YYYY-MM-DD.jsonl`，可用 `--no-log` 关闭。
 
-### 从源码编译 Rust 推理引擎
+## 结果
 
-```powershell
-# 标准 Release 构建
-cargo build --manifest-path inference/Cargo.toml --release -p craftzero-serve
+### 无表部署（619 项 Val，每项 16 个种子，共 9,904 局）
 
-# 多目标指令集 PGO + fat LTO 发行构建（需通过 rustup 安装 llvm-tools-preview）
-powershell -NoProfile -ExecutionPolicy Bypass -File inference/scripts/build_release.ps1 -Targets generic,avx2,avx512
-```
+| 配置 | 达标局数 | 达标率 | 未完工 | 丢保底 |
+| --- | ---: | ---: | ---: | ---: |
+| Raphael 对照记录（[S23](docs/champion/val619_s23_raphael_parity.json)） | 9,690 | 97.839% | 21 | 0 |
+| 无表 `esc_soft`（[S21](docs/champion/val619_s21_zero_table.json)） | 9,690 | 97.839% | 21 | 0 |
+| 无表 `esc_soft_fast` | 9,686 | 97.799% | 20 | 0 |
 
----
+- 无表与对照记录的净胜局差为 0。
+- `esc_soft_fast` 的模拟次数比此前 v2h 带表服务预设少 32.9%。
+- 冷启动对比（[记录](docs/champion/cold5_zero_table_bench.json)）：4.09 秒对 31.79 秒（快 7.8 倍），峰值内存 112.5 MiB 对 1,433.5 MiB（省 12.7 倍）。
+- 常驻服务内存约 25 MiB。Raphael DP 表在大面板评测中使进程占用达 3–5 GiB。
 
-## 求解日志
+### 四面板正式验收（B07：冠军零表引擎）
 
-`craftzero-serve` 默认按本地日期将请求与决策记录写入 `logs/serve/YYYY-MM-DD.jsonl`（路径相对于工作目录）。可通过 `--log-dir <路径>` 更改日志目录，或使用 `--no-log` 关闭文件记录。
+冠军模型 `v2r_xp04_nj025_750` 使用零表预设（`v8-tablefree-default`，不构建 Raphael DP 表）完成全部四面板正式配对验收（每项 300 个配对种子，512 次模拟，128 步，完整数据见 [b07_summary_all4.json](docs/champion/b07_summary_all4.json)）：
 
-- **正常请求记录**：每行对应一次 `POST /advise`。记录包含接收时间戳、模型元信息（名称、SHA-256、编码器与协议标识）、服务运行参数与规则版本、请求载荷、配方解析与校准结果（匹配来源、`rlvl`、基础进展/品质、球色表来源及下一步球色分布）、$O(1)$ 求解器边界、缓存命中与准备/求解耗时拆解、决策来源、实际目标品质及搜索预算。`response` 字段包含推荐动作、耗时、可用的模型分解评估头、候选动作列表与 `meta` 摘要；触发直接确定性收尾或已处于终局的请求不包含搜索评分。
-- **异常与边界说明**：请求校验失败或求解异常（HTTP `422` / `500`）按真实状态码记录错误类型、错误消息与耗时。日志中可能包含预演类请求步骤，不能单凭日志直接推断实际执行的动作序列。日志文件不会自动清理。
+| 面板 | 场景 | 纯网 / 512 宏平均 | B07 达标局数（逐局率） | 对 V1 基线 `exit44_soup` | 对带表上一代 `B06` | 未完工 / 丢保底 | 耗时 / 峰值内存（对比 `B06`） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `val_7x`（三轴等权） | 18 | 96.61% / **97.31%** | 5,259 / 5,400（97.39%） | **+4.13 pp** (+234 胜) | −0.08 pp (+1 胜) | **0 / 0** | 895s / 708 MB（省 57% 耗时，内存降 4.6×） |
+| `test_eye` | 10 | 100.00% / **100.00%** | 3,000 / 3,000（100.00%） | +0.00 pp (+0 胜) | +0.00 pp (+0 胜) | **0 / 0** | 0.1s / 24 MB |
+| `test_hard`（18 装备档） | 54 | **18/18 档全胜基线** | **12,052 / 16,200**（74.40%） | **+2,317 净胜**（0 负差档） | **+99 净胜** | **0 / 0** | 4,201s / 1,144 MB（内存降 2.4×） |
+| `test`（全量 682 项） | 682 | 96.98% / **97.52%** | **199,622 / 204,600**（97.57%） | **+2.41 pp** (+4,734 胜) | **+0.04 pp** (+82 胜) | **0 / 0** | 12,196s / 1,026 MB（省 33% 耗时，内存降 4.6×） |
+
+- 四面板合计 229,200 局实战：**0 未完工、0 丢保底**；全程免 Raphael 建表，总耗时由带表 `B06` 的 7 小时 04 分降至 **4 小时 48 分**，峰值进程内存由 4,720 MB 降至 **1,144 MB（降 4.1×）**，且四面板累计反超带表 `B06` **+182 胜**。
+- 完整 18 档 `test_hard`、规范切片（`expert_recipe` / `use_delineations` / `GoodOmen`）与 95% 置信区间见[评测协议](docs/evaluation.md)。
+
+## 工作方式
+
+1. 编码器把盘面、配装和球色转移分布编码成 128 维输入。编码不含步数余量和配方是否为专家配方。
+2. 策略头给出 38 个动作的先验，独立的非线性价值网络估计达标率、剩余步数和品质比例。
+3. Gumbel Sequential Halving MCTS 显式展开动作结果与球色分支。根节点不确定时放宽先验（`esc_soft`）。
+4. 无表接管器寻找对所有随机分支都经过验证的收尾路线。找到后直接执行。
+
+## 文档
+
+- [复现指南](docs/reproduce.md)：用发布包评测，或从零训练
+- [评测协议](docs/evaluation.md)
+- [架构](docs/architecture.md)
+- [HTTP 接口](docs/serve-api.md)
+- [进程内推理（C / C#）](docs/native-inference.md)
+- [V2 数据集](docs/dataset-v2.md)
+- [模型说明](models/README.md)
+- [冠军配置](configs/champion_v2.yaml) · [快速检查配置](configs/champion_v2_smoke.yaml)
 
 ---
 
@@ -109,7 +91,7 @@ CraftZero 的研究与实现得益于 FFXIV 生产社区的开源项目与实测
 
 - **[Raphael-rs](https://github.com/KonaeAkira/raphael-rs)**（KonaeAkira）：提供了高性能的 FFXIV 生产模拟内核与帕累托前沿求解器。本项目中的 `raphael-sim` 与 `raphael-solver` 基于其源码改编扩展，构成了精确上下界证书与确定性接管的基础。
 - **[FFXIV Teamcraft](https://github.com/ffxiv-teamcraft/ffxiv-teamcraft)**（`@ffxiv-teamcraft/simulator`）：提供了权威的制作数值公式参考、状态转移回退逻辑以及模拟器一致性对拍基准。
-- **[The precise odds of expert recipe conditions](https://www.reddit.com/r/ffxiv/comments/1sfzcwn/the_precise_odds_of_expert_recipe_conditions/)**（`r/ffxiv` 社区研究与公开数据集）：特别感谢作者对各专家配方与宇宙探索任务球色概率分布的系统性实测与公开分享，为本项目的随机环境建模与校准提供了关键依据。
+- **[The precise odds of expert recipe conditions](https://www.reddit.com/r/ffxiv/comments/1sfzcwn/the_precise_odds_of_expert_recipe_conditions/)**（`r/ffxiv` 社区研究与公开数据集）：特别感谢作者对专家配方与宇宙探索任务球色概率分布的系统性实测与公开分享，为本项目的随机环境建模与校准提供了关键依据。
 
 ---
 

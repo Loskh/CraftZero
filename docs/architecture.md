@@ -1,91 +1,92 @@
 # CraftZero Architecture
 
-## Module Layout
+This document describes the V2 champion stack (`cz-policy-v2`). Training commands are in the [reproduction guide](reproduce-en.md), and acceptance rules are in the [evaluation protocol](evaluation-en.md).
 
-CraftZero splits data generation, training, and user-facing inference into three decoupled components:
+## Module layout
 
 ```text
 CraftZero/
-├── inference/          # Rust workspace (11 crates) — v1 standalone release
-│   ├── crates/
-│   │   ├── raphael-sim/        # FFXIV crafting simulator core (Raphael)
-│   │   ├── raphael-solver/     # Finish/QualityUB/StepLB solvers + CZSC0003 cache I/O
-│   │   ├── craftzero-core/     # Rules 7.x, encoder C (131-dim), oracle, disk cache
-│   │   ├── craftzero-nn/       # NeuralBackend trait + pure-Rust SIMD SafetensorsMlp (gemm)
-│   │   ├── craftzero-search/   # Gumbel SH MCTS, handoff controller, session & LRU caches
-│   │   ├── craftzero-data/     # Optional snapshot loader, recipe matching and lookup
-│   │   ├── craftzero-engine/   # Shared request protocol and advice execution
-│   │   ├── craftzero-inference/ # C ABI for direct input, optional external catalog
-│   │   ├── craftzero-serve/    # Axum HTTP server (/health, /advise), JSONL logger, CLI
-│   │   ├── craftzero-bench/    # Paired evaluation of frozen and generated panels
-│   │   └── craftzero-ffi/      # cdylib (`craftzero_solver`) for Python interop
-│   └── scripts/build_release.ps1
-├── datagen/            # Python package (PEP 420 namespace `craftzero`)
-├── training/           # Python package (PEP 420 namespace `craftzero`, `export_weights.py`)
-├── configs/            # Training/evaluation configuration files
-├── data/               # Recipe, equipment, quality and historical benchmark tables
+├── inference/          # Rust workspace (11 crates)
+│   └── crates/
+│       ├── raphael-sim/          # FFXIV crafting simulator core (Raphael)
+│       ├── raphael-solver/       # Finish / quality upper bound / step lower bound solvers, cache I/O
+│       ├── craftzero-core/       # Rules 7.x, oracle, disk cache
+│       ├── craftzero-nn/         # Policy encoders and pure-Rust SIMD safetensors backends
+│       ├── craftzero-search/     # Gumbel Sequential Halving MCTS, handoff, table-free oracle, sessions
+│       ├── craftzero-data/       # Recipe catalog loading, matching and lookup
+│       ├── craftzero-engine/     # Shared request protocol and advice execution
+│       ├── craftzero-inference/  # C ABI for in-process use
+│       ├── craftzero-serve/      # HTTP server (/health, /advise, /recipes/lookup), JSONL logger
+│       ├── craftzero-bench/      # Paired evaluation, trajectory collection, native vector environment
+│       └── craftzero-ffi/        # cdylib `craftzero_solver` for Python
+├── datagen/            # Python: simulator, scenarios, PPO trainer and `craftzero` CLI
+├── training/           # Python: earlier V1 training loop and safetensors export
+├── scripts/            # Opening fit, search collection and compile, paired evaluation
+├── configs/            # champion_v2.yaml, champion_v2_smoke.yaml and dataset configs
+├── data/               # Recipe, equipment and frozen benchmark tables
 └── tests/              # Python test suite
 ```
 
-## Training pipeline
+## State encoding: `cz-policy-v2`
 
-The [training guide](training-en.md) covers the public CLI, the weight-free Raphael teacher, ExIt, data splits and paired evaluation. Training and in-game deployment share the simulation rules, encoder and action order.
+The encoder (`policy128_v2`) produces 128 inputs and the policy covers 38 actions. It describes a time-homogeneous pure MDP:
 
-## Inference Pipeline
+- `x[15]`, the fraction of the step budget left, is always 0. Only `x[11]` (first step), which governs rules, remains.
+- `x[57]`, the `recipe.is_expert` flag, is always 0. Trained Eye eligibility, `force_normal` and the condition transition distribution stay in the input because they change the dynamics.
 
-1. **Recipe & Stats Resolution**:
-   - The [native API](native-inference.md) accepts resolved recipe values including the level row and cosmic flag. Its default build has no catalog dependency.
-   - `craftzero-serve` embeds the gzipped FFXIV recipe catalog (`106.8 KB`, 13,892 recipes) inside the executable.
-   - Override precedence: `--catalog <path>` → `<exe_dir>/raphael_catalog.json` → embedded gzip.
-   - Model weights resolution: `--model <path>` → `<exe_dir>/exit44_soup.safetensors` → `./exit44_soup.safetensors` → `./runs/v4/exit44_soup/exit44_soup.safetensors`.
-2. **Oracle & Certificate Layer (`craftzero-core` + `raphael-solver`)**:
-   - In-process `MidstateSolver` + `ScenarioOracle` computes `can_finish`, `quality_ub`, `step_lb`, and `finish_progress_ub`.
-   - `FinishSolver` handles progress-only completion proofs and safe action masking.
-   - `StrictHandoffController` detects `robust_dominated` states and can fall back to deterministic Raphael macro execution once guaranteed.
-   - `AsyncCertificateProbe` runs on an isolated single-thread worker to avoid contention.
-3. **Neural Backend (`craftzero-nn`)**:
-   - Defines the `NeuralBackend` trait so future versions can plug in alternative backends (e.g., ONNX Runtime / GPU) without altering search logic.
-   - v1 uses `SafetensorsMlp`: loads `cz-v4.1` fp32 weights via `safetensors` + `sha2`, uses `gemm` and iterator-zipped FMA loops with thread-local scratch buffers for LLVM AVX2/AVX-512 auto-vectorization.
-   - Computes masked softmax with co-suppression and decomposed value composition (`p_success`, `rem_steps`, `expected_quality_ratio`).
-4. **Search (`craftzero-search`)**:
-   - Arena-indexed Gumbel Sequential Halving MCTS with transposition table and tree reuse (`advance_root_any`).
-   - Session manager maintains LRU caches, isolates preview requests (`editor`, `recipe_note`, `rollout`, `preview`, `simulation`), and supports prediction rollback.
+The step limit (128) belongs to the environment and the search, not to the network. Training reads these features from the native Rust vector environment (`craftzero_env`).
 
-## Model Format (`cz-v4.1` / `exit44_soup`)
+## Network
 
-| Field | Value |
+| Part | Shape |
 | --- | --- |
-| Format | `.safetensors` (fp32, 15.06 MB, 3,763,754 parameters) |
-| Schema | `cz-v4.1` |
-| Encoder | `C` (`input_dim = 131`) |
-| Hidden / Blocks | `512` / `6` residual blocks |
-| Actions | `38` |
-| Value Mode | `decomposed` (`step_penalty = 0.001`, `max_remaining_steps_scale = 60.0`) |
-| Rules Version | `7.x-20261226.1` |
+| Input projection | Linear 128 → 512 |
+| Trunk | 4 residual blocks: LayerNorm, Linear, SiLU, Linear |
+| Policy head `p_head` | LayerNorm, SiLU, Linear 512 → 38 |
+| Value network `v_mlp` | `SiLU(LayerNorm(h))` concatenated with the raw input, then Linear 640 → 256, SiLU, Linear 256 → 4 |
 
-## Persistent Solver Disk Cache (`CZSC0003`)
+That is 2,358,058 parameters. The value network is a separate nonlinear MLP with a skip connection from the raw state. Its outputs are the return estimate, the success logit, the quality ratio and the remaining steps (scaled by 40).
 
-Large expert and cosmic recipes require solving expensive `QualityUpperBound`, `StepLowerBound`, and `Finish` tables. To avoid recomputing them across restarts while keeping disk usage ~4× smaller than raw flat dumps, `raphael-solver` serializes them into a parallel block-compressed binary format:
+## Search
 
-- **Magic Header**: `b"CZSC0003"` followed by `SolverSettings`, `extra_cp_headroom`, and `disable_iq_quality_lut`.
-- **Cache Key**: `SHA-256("CZSC0003" || SolverSettings || headroom || disable_iq_lut)`.
-- **Slot-Diff + Progress Dictionary + Parallel Zstd**: `QualityUbSolver` templates are grouped into 128-template blocks, encoded via adjacent-CP merge-diff (`KEEP`/`DROP`/`UPDATE_Q`/`INSERT_NEW` 2-bit ops + sorted progress dictionary + fast prefix-coded `u16` deltas), and compressed/decompressed in parallel with Rayon + Zstd (level 1). `StepLbSolver` and `FinishSolver` use delta-encoded Zstd blocks.
-- **Per-Block Arena Load**: Each block decodes in parallel directly into a single contiguous `BumpPool::alloc_slice_fill` slab (zero per-slot heap allocations; identical adjacent CP slots share slice pointers).
-- **Atomic & Async Persistence**: Writes go to a `.tmp` file and atomically rename into place. `craftzero-serve` enables `with_async_write(true)` so HTTP responses return immediately after cold solve while caching finishes in the background.
-- **Eviction**: LRU eviction by file modification time when total directory size exceeds `--cache-max-mb` (default `2048` MB).
+- **Safety mask.** The progress-only `FinishSolver` removes actions after which progress could no longer be completed.
+- **Gumbel Sequential Halving chance-node MCTS.** Decision nodes and chance nodes (action success or failure × next condition) are explicit, with a transposition table and tree reuse between turns.
+- **Horizon gate.** Because the network has no step input, the search discounts leaves and root priors that approach the step limit (`horizon_scale = 4`, `horizon_prior_min = 0.3`).
+- **Careful Observation passthrough.** When it is the raw policy argmax over the safe mask, it is played immediately.
+- **Gated uncertain-root prior escape (`esc_soft`).** When the root's raw `p_success` is below 0.75, interior priors are softened (temperature 1.6), FPU reduction drops to 0.05 and root candidate width grows to 24.
+- **Budget controls (optional).** `confident_budget` caps simulations on confident roots. With `low_value_threshold`, it also caps them on roots that are already nearly lost.
 
-## Multi-Target PGO Builds
+## Table-free mode
 
-`inference/scripts/build_release.ps1` builds three fat-LTO release variants using `llvm-tools-preview`:
+`--table-free` builds no Raphael quality-upper-bound or step-lower-bound DP table.
 
-| Target Flag | Rust `target-cpu` | Output Binary |
+- The **zero-table oracle** (`oracle_without_tables`) provides the rules and a progress-only finisher.
+- `TableFreeBounds` computes quality and step bounds on demand. Without tables, these replace the solver's values in responses and leaf checks.
+- `TableFreeHandoffController` runs a node-bounded beam search for a fixed finishing suffix. It commits a plan only after verifying it on every chance branch (200,000 simulated outcomes per probe). On `force_normal` recipes it re-plans on Excellent branches. A background probe looks for an opening route from the initial state.
+
+Plans are bounded by node counts rather than wall-clock time, so handoff decisions do not depend on machine load. See the [evaluation protocol](evaluation-en.md) for measured parity and cost.
+
+## Build presets
+
+| Features | Search preset | Used by |
 | --- | --- | --- |
-| `generic` | default (`x86-64`) | `craftzero-serve-win-x64.exe` |
-| `avx2` | `x86-64-v3` | `craftzero-serve-win-x64-avx2.exe` |
-| `avx512` | `x86-64-v4` | `craftzero-serve-win-x64-avx512.exe` |
+| none | Library defaults | Trajectory collection (it passes tuning explicitly) |
+| `v6-default` | Raphael tables, 25,000-node handoff probe, horizon gate | Previous-generation reference |
+| `v8-tablefree-default` | Table-free handoff, horizon gate, `esc_soft` | Champion serving and evaluation |
 
-Reuse an existing merged profile (`inference/target/pgo-data/merged.profdata`) with `-SkipProfileCollect`.
+`long-crafts` raises the server and C ABI step limit from 80 to 128. The server's table-free oracle is a runtime switch: pass `--table-free` as well as building with the preset.
 
-## Concurrency Note
+## Inference pipeline
 
-`PersistentSolver` uses Rayon internally. Never invoke it from inside an outer Rayon `into_par_iter()` while holding a `RwLock::write()` guard, as that can deadlock. Use `std::thread::scope` OS threads with `ScenarioOracle::fork_worker()` (as in `craftzero-bench`) or serialize access behind a `Mutex` (as in `craftzero-serve`).
+1. **Recipe and stats resolution.** `craftzero-serve` embeds the recipe catalog. `--catalog <path>` or `<exe_dir>/raphael_catalog.json` override it. The [native API](native-inference.md) takes resolved recipe values.
+2. **Weights.** Pass `--model <path>`. `craftzero-nn` loads `cz-policy-v2` fp32 safetensors, validates the metadata and rejects unexpected tensors.
+3. **Oracle and search.** As above.
+4. **Sessions.** An LRU cache keeps per-craft trees, isolates preview requests (`editor`, `recipe_note`, `rollout`, `preview`, `simulation`) and supports prediction rollback.
+
+## Persistent solver cache (table mode only)
+
+Without `--table-free`, `craftzero-serve` stores solver tables on disk in the block-compressed `CZSC0004` format (Zstd, parallel encode and decode), written atomically and evicted by LRU above `--cache-max-mb`. Table-free mode does not use the cache.
+
+## Concurrency note
+
+`PersistentSolver` uses Rayon internally. Never call it from inside an outer Rayon `into_par_iter()` while holding a `RwLock::write()` guard, which can deadlock. Use OS threads with `ScenarioOracle::fork_worker()` (as `craftzero-bench` does) or serialize access behind a `Mutex` (as `craftzero-serve` does).

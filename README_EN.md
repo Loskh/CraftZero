@@ -2,104 +2,86 @@
 
 [简体中文](README.md) | **English**
 
-CraftZero is a research project on sequential decision-making for **Final Fantasy XIV** crafting. It integrates a **calibrated discrete stochastic simulator**, **exact Raphael lower/upper-bound certificates**, a **multi-recipe conditioned decomposed-value ResNet-MLP**, and **Gumbel Sequential Halving chance-node MCTS**, trained via Expert Iteration (ExIt).
+CraftZero is a research project on sequential decision-making for **Final Fantasy XIV** crafting: a discrete stochastic simulator, a learned policy/value network and chance-node tree search (MCTS).
 
-> [!NOTE]
-> Run `uv run craftzero run --config configs/smoke.yaml` at the repository root to exercise weight-free data generation, training, ExIt replay, export and paired Rust evaluation. See the [reproduction guide](docs/training-en.md) for full runs, data sources and the 512-simulation benchmark.
+## V2 champion: `v2r_xp04_nj025_750`
 
----
+| Property | Value |
+| --- | --- |
+| Schema | `cz-policy-v2`: strictly time-homogeneous pure-MDP encoding (`x[15] = 0`, `x[57] = 0`) |
+| Network | Fixed 512×4, `value_hidden = 256`, 2.36M parameters |
+| Step limit | 128 |
+| Finishing | Table-free deterministic handoff (`--table-free`), no Raphael DP table |
+| Weights SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-## Algorithmic Architecture & How It Works
+The weights file `v2r_xp04_nj025_750.safetensors` is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
 
-FFXIV crafting forms a constrained finite-horizon stochastic MDP featuring non-stationary condition transitions, probabilistic actions, and time-windowed mechanics. Static macro solvers cannot react to live branching outcomes, while pure neural policies lack hard completion guarantees. CraftZero bridges both with a **hybrid symbolic-certificate + neural chance-node MCTS** architecture:
+## Quick start: serving
 
-```mermaid
-flowchart TD
-    State["Current State s_t<br/>(Recipe · Crafter Stats · Progress/Quality/Durability/CP/Buffs/Condition)"] --> Cert["Exact Symbolic Certificates & O(1) Lookup<br/>FinishSolver · QualityUpperBound · StepLowerBound"]
-    Cert --> Mask["Safety Action Masking<br/>Prune actions whose continuations cannot guarantee progress → A_safe(s_t)"]
-    Mask --> Handoff{"Strict Deterministic Handoff<br/>Provably guaranteed target quality<br/>or |A_safe(s_t)| = 1?"}
-
-    Handoff -- "Yes (Deterministic Regime)" --> Det["Deterministic Optimal Continuation<br/>Zero-risk guarantee preservation"]
-    Handoff -- "No (Stochastic Regime)" --> MCTS["Gumbel Sequential Halving MCTS<br/>Explicit Decision & Chance Nodes"]
-
-    subgraph SearchLoop["Stochastic Tree Search & Neuro-Symbolic Leaf Evaluation"]
-        MCTS --> Trans["Calibrated Discrete Stochastic Transition Model<br/>Action success/failure × condition transitions + DAG TT / Tree Reuse"]
-        Trans --> Enc["Neuro-Symbolic Feature Encoder<br/>Board state + condition priors + leaf O(1) symbolic bounds"]
-        Enc --> Net["Conditioned Residual Network (ResNet-MLP)<br/>Legal action prior π_θ + decomposed heads (p_success, rem_steps, E[Q])"]
-        Net --> MCTS
-    end
-
-    Det --> Act["Selected Optimal Action a_t*"]
-    MCTS --> Act
-```
-
-### Core Algorithmic Design
-
-1. **Calibrated Discrete Stochastic Environment**
-   Faithfully models in-game integer-truncated progress/quality formulas, unified cross-job crafting actions, deterministic and forced condition transitions (such as `Excellent → Poor`, `Good Omen → Good`, and 4-condition `Good/Poor → Normal`), and temporary condition distribution overrides, calibrated with empirical per-recipe-group condition priors.
-2. **$O(1)$ Symbolic Certificates & Strict Handoff**
-   Adapts and extends Raphael's exact dynamic-programming tables (`FinishSolver`, `QualityUpperBound`, `StepLowerBound`) to serve three algorithmic roles in the decision loop:
-   - **Safety Masking**: One-step lookahead verification against `can_finish` eliminates progress-depletion failures ("busts") by construction;
-   - **Neuro-Symbolic Conditioning**: Injects exact $O(1)$ quality upper bounds and step lower bounds into the neural encoder, improving value generalization across unseen recipes and gear tiers;
-   - **Strict Handoff**: Immediately hands control to a deterministic optimal sequence once target quality becomes provably reachable under all future condition realizations.
-3. **Multi-Recipe Conditioned Decomposed-Value Network**
-   Uses a lightweight residual MLP conditioned on board state, condition priors, and symbolic bounds. Instead of regressing a single opaque scalar, the network outputs a co-suppressed masked action prior $\pi_\theta$ alongside three **decomposed value heads**—target attainment probability `p_success`, expected remaining steps `rem_steps`, and `expected_quality_ratio`—composed with a step penalty into the search utility.
-4. **Chance-Node Gumbel Sequential Halving Search**
-   Allocates tight simulation budgets via without-replacement Gumbel-Top-$k$ sampling and Sequential Halving at the root while explicitly expanding decision nodes and environment chance nodes (action success/failure × condition transitions). A directed acyclic graph (DAG) transposition table merges equivalent states reached via transpositions, and explored subtrees are reused across consecutive turns.
-
-For engineering details on the pure-Rust SIMD neural backend, workspace crate layout, and compressed persistent solver cache, see [docs/architecture.md](docs/architecture.md).
-
----
-
-## In-process inference
-
-The [model repository](https://huggingface.co/Loskh/CraftZero) publishes weights and a signed manifest. The host application downloads and verifies the weights, then passes the local file path to the engine.
-
-Build `craftzero-inference` and pass the recipe, crafter stats and current state through the [C API](inference/include/craftzero.h) or [C# bindings](inference/bindings/CraftZero.cs). Enable the `catalog` feature to query an external recipe snapshot. See the [integration guide](docs/native-inference.md).
-
-## Inference Server & Building from Source (`inference/`)
-
-### Running the Standalone Windows Binary
-
-Download `craftzero-serve-win-x64.zip` from [Releases](https://github.com/Loskh/CraftZero/releases) (ships with an embedded compressed recipe catalog; no Python, PyTorch, or CUDA required) and keep the chosen executable alongside the `.safetensors` model weights file:
-
-- `craftzero-serve-avx2.exe` — `x86-64-v3` (AVX2/FMA) + PGO + fat LTO (recommended for modern Intel / AMD CPUs)
-- `craftzero-serve-avx512.exe` — `x86-64-v4` (AVX-512) + PGO + fat LTO (for AMD Zen 4/5 and AVX-512 Intel CPUs)
-- `craftzero-serve.exe` — Generic `x86-64` + PGO + fat LTO (compatible with any 64-bit CPU)
-
-Start the server (listens on `http://127.0.0.1:8765` by default, with persistent solver cache in `<exe_dir>\cache\solver`):
+You need a Rust toolchain with edition 2024 support (1.85 or newer). Build from the repository root:
 
 ```powershell
-.\craftzero-serve-avx2.exe
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
 ```
 
-Health check & embedded catalog lookup:
+Start the server. You **must pass both `--table-free` and `--model` at runtime**. The build features only set the search preset. They do not turn off the DP tables or locate the V2 weights.
+
+```powershell
+inference/target/release/craftzero-serve --table-free --model <path>/v2r_xp04_nj025_750.safetensors
+```
 
 ```powershell
 curl http://127.0.0.1:8765/health
-curl "http://127.0.0.1:8765/recipes/lookup?recipe_id=36208"
 ```
 
-See [docs/serve-api.md](docs/serve-api.md) for the complete `POST /advise` wire protocol, action ID reference, and CLI options.
+`/health` should report `"schema_version": "cz-policy-v2"` and the SHA-256 above, and advice responses should report `meta.max_steps` as `128`. See the [HTTP API](docs/serve-api.md). By default the server logs requests and decisions to `logs/serve/YYYY-MM-DD.jsonl`; disable this with `--no-log`.
 
-### Building the Rust Inference Engine from Source
+## Results
 
-```powershell
-# Standard release build
-cargo build --manifest-path inference/Cargo.toml --release -p craftzero-serve
+### Table-free deployment (619 Val scenarios, 16 seeds each, 9,904 games)
 
-# Multi-target PGO + fat LTO release build (requires llvm-tools-preview via rustup)
-powershell -NoProfile -ExecutionPolicy Bypass -File inference/scripts/build_release.ps1 -Targets generic,avx2,avx512
-```
+| Configuration | Target hits | Rate | Unfinished | Lost guarantees |
+| --- | ---: | ---: | ---: | ---: |
+| Raphael parity record ([S23](docs/champion/val619_s23_raphael_parity.json)) | 9,690 | 97.839% | 21 | 0 |
+| Table-free `esc_soft` ([S21](docs/champion/val619_s21_zero_table.json)) | 9,690 | 97.839% | 21 | 0 |
+| Table-free `esc_soft_fast` | 9,686 | 97.799% | 20 | 0 |
 
----
+- The net win difference between the table-free run and the parity record is 0.
+- `esc_soft_fast` runs 32.9% fewer simulations than the earlier v2h table-based serving preset.
+- Cold start ([record](docs/champion/cold5_zero_table_bench.json)): 4.09 s versus 31.79 s (7.8× faster), with 112.5 MiB versus 1,433.5 MiB peak memory (12.7× less).
+- The live server uses about 25 MiB of RAM. With Raphael DP tables, processes reach 3–5 GiB on the large evaluation panels.
 
-## Solve Logs
+### Four-panel acceptance (B07: table-free champion)
 
-By default, `craftzero-serve` appends structured solve records by local date to `logs/serve/YYYY-MM-DD.jsonl` (relative to the working directory). Use `--log-dir <path>` to change the directory or `--no-log` to disable file logging.
+The champion `v2r_xp04_nj025_750` passed all four paired acceptance panels with the table-free preset (`v8-tablefree-default`, zero Raphael DP tables; 300 paired seeds per scenario, 512 simulations, 128 steps; full record in [b07_summary_all4.json](docs/champion/b07_summary_all4.json)):
 
-- **Standard Solve Records**: Each line corresponds to one `POST /advise` call, recording the receive timestamp, model metadata (name, SHA-256, encoder, and schema version), server runtime parameters and rules version, request payload, recipe identification and calibration details (match source, `rlvl`, base progress/quality, condition profile source, and next-step condition distribution), $O(1)$ solver bounds, cache hit status and prepare/solve timing breakdown, decision source, effective target quality, and search budget. The `response` object records the recommended action, elapsed latency, decomposed value heads, candidate action statistics, and `meta` summary; deterministic direct-finish or already-terminal states omit search scores.
-- **Errors & Preview Caveats**: Validation failures and solver errors (HTTP `422` / `500`) log the actual HTTP status code, error type/message, and elapsed time. Logs may include preview or simulation requests and therefore cannot be treated on their own as ground-truth confirmation of actions executed in-game. Log files are not rotated or purged automatically.
+| Panel | Scenarios | Pure / 512 macro | B07 target hits (pooled) | vs V1 `exit44_soup` | vs table-based `B06` | Bust / Lost | Wall / Peak RAM (vs `B06`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `val_7x` (3-axis equal) | 18 | 96.61% / **97.31%** | 5,259 / 5,400 (97.39%) | **+4.13 pp** (+234w) | −0.08 pp (+1w) | **0 / 0** | 895 s / 708 MB (−57% wall, 4.6× less RAM) |
+| `test_eye` | 10 | 100.00% / **100.00%** | 3,000 / 3,000 (100.00%) | +0.00 pp (+0w) | +0.00 pp (+0w) | **0 / 0** | 0.1 s / 24 MB |
+| `test_hard` (18 tiers) | 54 | **18/18 tier sweep** | **12,052 / 16,200** (74.40%) | **+2,317w** (0 regressed tiers) | **+99w** | **0 / 0** | 4,201 s / 1,144 MB (2.4× less RAM) |
+| `test` (all 682) | 682 | 96.98% / **97.52%** | **199,622 / 204,600** (97.57%) | **+2.41 pp** (+4,734w) | **+0.04 pp** (+82w) | **0 / 0** | 12,196 s / 1,026 MB (−33% wall, 4.6× less RAM) |
+
+- Across all 229,200 served games: **0 unfinished crafts (`bust`), 0 lost guarantees (`lost_guar`)**. Removing Raphael DP tables cut total 4-panel wall time from 7h 04m (`B06`) to **4h 48m** and peak RAM from 4,720 MB to **1,144 MB (4.1× reduction)** while scoring **+182 more net wins** than table-based `B06`.
+- Full 18-tier `test_hard`, canonical slices (`expert_recipe`, `use_delineations`, `GoodOmen`), and 95% confidence intervals are in the [evaluation protocol](docs/evaluation-en.md).
+
+## How it works
+
+1. The encoder turns the board, equipment and condition transition distribution into 128 inputs. It omits the remaining step budget and whether the recipe is an Expert recipe.
+2. A policy head gives priors over 38 actions. A separate nonlinear value network estimates target attainment, remaining steps and quality ratio.
+3. Gumbel Sequential Halving MCTS expands action outcomes and condition branches explicitly, and softens the priors at uncertain roots (`esc_soft`).
+4. The table-free handoff searches for a finishing route verified against every chance branch, and plays it once found.
+
+## Documentation
+
+- [Reproduction guide](docs/reproduce-en.md): evaluate the release bundle or train from scratch
+- [Evaluation protocol](docs/evaluation-en.md)
+- [Architecture](docs/architecture.md)
+- [HTTP API](docs/serve-api.md)
+- [In-process inference (C / C#)](docs/native-inference.md) (Chinese)
+- [V2 dataset](docs/dataset-v2-en.md)
+- [Model card](models/README.md)
+- [Champion config](configs/champion_v2.yaml) · [Smoke config](configs/champion_v2_smoke.yaml)
 
 ---
 
