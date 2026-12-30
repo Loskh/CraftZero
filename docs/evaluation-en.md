@@ -42,11 +42,11 @@ uv run --no-sync python scripts/compare_paired_runs.py --runs runs/accept/refere
 
 - `--only val_7x test_eye` runs a subset of panels. `--expect <frozen.json>` requires the model, inputs, executable and scripts to match that record exactly.
 - `compare_paired_runs.py` treats the last directory as the candidate and writes one JSON per panel plus `summary_all4.json`.
-- The benchmark's build features select the search preset. The champion uses `v8-tablefree-default`.
+- The benchmark's build features select the search preset. `v2r_xp04_nj025_750` uses `v8-tablefree-default`.
 
 ## Table-free comparison (619 Val)
 
-Val is selection data, so these results are not the four-panel acceptance. Each scenario uses 16 seeds, 9,904 games in total. Records: [S21](champion/val619_s21_zero_table.json), [S23](champion/val619_s23_raphael_parity.json).
+Val is selection data, so these results are not the four-panel acceptance. Each scenario uses 16 seeds, 9,904 games in total. Records: [S21](v2r_xp04_nj025_750/val619_s21_zero_table.json), [S23](v2r_xp04_nj025_750/val619_s23_raphael_parity.json).
 
 | Configuration | Hits | Rate | Games vs v2h table preset | 95% interval (points) | Unfinished | Lost guarantees | Simulations per game |
 | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
@@ -65,13 +65,13 @@ By slice (hits / games):
 | `use_delineations=1` | 2,374 / 2,384 | 2,374 / 2,384 |
 | Recipes with Good Omen | 972 / 1,056 | 971 / 1,056 |
 
-## B07 champion four-panel acceptance results (table-free)
+## B07 `v2r_xp04_nj025_750` four-panel acceptance results (table-free)
 
-Full paired four-way record in [b07_summary_all4.json](champion/b07_summary_all4.json) (same machine, frozen panels, 300 paired seeds per case, 128 steps, `[0, 512]` budgets). Compares historical V1 baseline `exit44_soup` (`R04`), Gen-1 pure-MDP baseline `V2B-H5` (`B05`), previous-generation table-based checkpoint `v2h_ppg_750` (`B06`, `v6-default` with Raphael DP tables), and the **final table-free champion (`B07`, `v8-tablefree-default`)**.
+Full paired four-way record in [b07_summary_all4.json](v2r_xp04_nj025_750/b07_summary_all4.json) (same machine, frozen panels, 300 paired seeds per case, 128 steps, `[0, 512]` budgets). Compares historical V1 baseline `exit44_soup` (`R04`), Gen-1 pure-MDP baseline `V2B-H5` (`B05`), previous-generation table-based checkpoint `v2h_ppg_750` (`B06`, `v6-default` with Raphael DP tables), and the **final table-free model `v2r_xp04_nj025_750` (`B07`, `v8-tablefree-default`)**.
 
 ### Main panels & canonical `test` slices (512 simulations, recipe-group macro average)
 
-| Panel or slice | Scenarios | `exit44_soup` (`R04`) | `V2B-H5` (`B05`) | `v2h_ppg_750` (`B06` table) | **Champion (`B07` table-free)** | `B07 vs R04` [95% CI] | `B07 vs B06` [95% CI] |
+| Panel or slice | Scenarios | `exit44_soup` (`R04`) | `V2B-H5` (`B05`) | `v2h_ppg_750` (`B06` table) | **`v2r_xp04_nj025_750` (`B07` table-free)** | `B07 vs R04` [95% CI] | `B07 vs B06` [95% CI] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `val_7x` (3-axis equal) | 18 | 93.183% | 97.250% | 97.386% | **97.308%** (5,259 / 5,400) | **+4.125 pp** `[+3.511, +4.758]` (+234w) | −0.078 pp `[-0.492, +0.333]` (+1w) |
 | `test_eye` | 10 | 100.000% | 100.000% | 100.000% | **100.000%** (3,000 / 3,000) | +0.000 pp | +0.000 pp |

@@ -2,7 +2,7 @@
 
 Strictly Train/Val only:
 - Training data comes ONLY from verified Train-only XP02 shards + live Train VectorEnv anchor rollouts.
-- Validation uses ONLY val.json and val_eye.json (never Test or champion).
+- Validation uses ONLY val.json and val_eye.json (never Test or v2r_xp04_nj025_750).
 - Enforces cz-policy-v2 Scheme A invariants (x[15] == 0.0, x[57] == 0.0) throughout.
 """
 

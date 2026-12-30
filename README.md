@@ -22,34 +22,6 @@ Console.WriteLine(engine.InfoJson());
 ```
 
 `InfoJson()` 应返回 `"schema": "cz-policy-v2"`、与模型页一致的 SHA-256、`"table_free": true` 和 `"max_steps": 128`。选项与请求格式见 [JSON 接口](docs/api.md)，C / C# 接入见[进程内推理](docs/native-inference.md)。库本身不写日志。
-## 结果
-
-### 无表部署（619 项 Val，每项 16 个种子，共 9,904 局）
-
-| 配置 | 达标局数 | 达标率 | 未完工 | 丢保底 |
-| --- | ---: | ---: | ---: | ---: |
-| Raphael 对照记录（[S23](docs/champion/val619_s23_raphael_parity.json)） | 9,690 | 97.839% | 21 | 0 |
-| 无表 `esc_soft`（[S21](docs/champion/val619_s21_zero_table.json)） | 9,690 | 97.839% | 21 | 0 |
-| 无表 `esc_soft_fast` | 9,686 | 97.799% | 20 | 0 |
-
-- 无表与对照记录的净胜局差为 0。
-- `esc_soft_fast` 的模拟次数比此前 v2h 带表服务预设少 32.9%。
-- 冷启动对比（[记录](docs/champion/cold5_zero_table_bench.json)）：4.09 秒对 31.79 秒（快 7.8 倍），峰值内存 112.5 MiB 对 1,433.5 MiB（省 12.7 倍）。
-- 常驻库实例内存约 25 MiB。Raphael DP 表在大面板评测中使进程占用达 3–5 GiB。
-
-### 四面板正式验收（B07：冠军零表引擎）
-
-冠军模型使用零表预设（`v8-tablefree-default`，不构建 Raphael DP 表）完成全部四面板正式配对验收（每项 300 个配对种子，512 次模拟，128 步，完整数据见 [b07_summary_all4.json](docs/champion/b07_summary_all4.json)）：
-
-| 面板 | 场景 | 纯网 / 512 宏平均 | B07 达标局数（逐局率） | 对 V1 基线 `exit44_soup` | 对带表上一代 `B06` | 未完工 / 丢保底 | 耗时 / 峰值内存（对比 `B06`） |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `val_7x`（三轴等权） | 18 | 96.61% / **97.31%** | 5,259 / 5,400（97.39%） | **+4.13 pp** (+234 胜) | −0.08 pp (+1 胜) | **0 / 0** | 895s / 708 MB（省 57% 耗时，内存降 4.6×） |
-| `test_eye` | 10 | 100.00% / **100.00%** | 3,000 / 3,000（100.00%） | +0.00 pp (+0 胜) | +0.00 pp (+0 胜) | **0 / 0** | 0.1s / 24 MB |
-| `test_hard`（18 装备档） | 54 | **18/18 档全胜基线** | **12,052 / 16,200**（74.40%） | **+2,317 净胜**（0 负差档） | **+99 净胜** | **0 / 0** | 4,201s / 1,144 MB（内存降 2.4×） |
-| `test`（全量 682 项） | 682 | 96.98% / **97.52%** | **199,622 / 204,600**（97.57%） | **+2.41 pp** (+4,734 胜) | **+0.04 pp** (+82 胜) | **0 / 0** | 12,196s / 1,026 MB（省 33% 耗时，内存降 4.6×） |
-
-- 四面板合计 229,200 局实战：**0 未完工、0 丢保底**；全程免 Raphael 建表，总耗时由带表 `B06` 的 7 小时 04 分降至 **4 小时 48 分**，峰值进程内存由 4,720 MB 降至 **1,144 MB（降 4.1×）**，且四面板累计反超带表 `B06` **+182 胜**。
-- 完整 18 档 `test_hard`、规范切片（`expert_recipe` / `use_delineations` / `GoodOmen`）与 95% 置信区间见[评测协议](docs/evaluation.md)。
 
 ## 工作方式
 
@@ -67,7 +39,7 @@ Console.WriteLine(engine.InfoJson());
 - [进程内推理（C / C#）](docs/native-inference.md)
 - [V2 数据集](docs/dataset-v2.md)
 - [模型说明](models/README.md)
-- [冠军配置](configs/champion_v2.yaml) · [快速检查配置](configs/champion_v2_smoke.yaml)
+- [v2r_xp04_nj025_750 训练配置](configs/v2r_xp04_nj025_750.yaml) · [快速检查配置](configs/v2r_xp04_nj025_750_smoke.yaml)
 
 ---
 

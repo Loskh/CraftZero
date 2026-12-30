@@ -27,7 +27,7 @@ CraftZero predicts crafting actions and outcomes for Final Fantasy XIV. The mode
 | Rules | `7.x-20261226.1` |
 | SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-The weights are distributed with the release bundle. Training ancestry and arguments are in [lineage.json](https://github.com/Loskh/CraftZero/blob/main/docs/champion/lineage.json).
+The weights are distributed with the release bundle. Training ancestry and arguments are in [lineage.json](https://github.com/Loskh/CraftZero/blob/main/docs/v2r_xp04_nj025_750/lineage.json).
 
 ## Local use
 

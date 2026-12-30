@@ -1,6 +1,6 @@
-# Reproducing the champion `v2r_xp04_nj025_750`
+# Reproducing `v2r_xp04_nj025_750`
 
-[简体中文](reproduce.md) · [Evaluation protocol](evaluation-en.md) · [Champion config](../configs/champion_v2.yaml) · [Training record](champion/lineage.json)
+[简体中文](reproduce.md) · [Evaluation protocol](evaluation-en.md) · [Training config](../configs/v2r_xp04_nj025_750.yaml) · [Training record](v2r_xp04_nj025_750/lineage.json)
 
 Path A evaluates and serves the weights from the release bundle. Path B trains from random weights. Run every command from the repository root.
 
@@ -21,7 +21,7 @@ Put `v2r_xp04_nj025_750.safetensors` from the release bundle in any directory, c
 (Get-FileHash <model> -Algorithm SHA256).Hash.ToLower()   # Linux: sha256sum <model>
 ```
 
-It must equal `champion.safetensors_sha256` in [lineage.json](champion/lineage.json):
+It must equal `model.safetensors_sha256` in [lineage.json](v2r_xp04_nj025_750/lineage.json):
 
 ```text
 85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d
@@ -43,12 +43,12 @@ Build the FFI library (scenario generation needs it) and a benchmark with the ta
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-ffi
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-bench --features v8-tablefree-default --target-dir inference/target-tf
 uv run --no-sync craftzero scenarios --dataset v2 --out runs/coverage-v2/cases
-uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/champion
-uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/champion --verify
-uv run --no-sync python scripts/compare_paired_runs.py --runs runs/accept/champion --labels champion --scenarios runs/coverage-v2/cases --out runs/accept/report
+uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/v2r_xp04_nj025_750
+uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/v2r_xp04_nj025_750 --verify
+uv run --no-sync python scripts/compare_paired_runs.py --runs runs/accept/v2r_xp04_nj025_750 --labels v2r_xp04_nj025_750 --scenarios runs/coverage-v2/cases --out runs/accept/report
 ```
 
-Rerun the same command to resume an interrupted run. `--verify` is read-only and fails on any missing shard. To compare with a reference model, run it into its own directory with its own benchmark build, then pass both directories to `compare_paired_runs.py` with the candidate last: `--runs runs/accept/reference runs/accept/champion --labels reference champion`. See the [evaluation protocol](evaluation-en.md) for the pass criteria.
+Rerun the same command to resume an interrupted run. `--verify` is read-only and fails on any missing shard. To compare with a reference model, run it into its own directory with its own benchmark build, then pass both directories to `compare_paired_runs.py` with the candidate last: `--runs runs/accept/reference runs/accept/v2r_xp04_nj025_750 --labels reference v2r_xp04_nj025_750`. See the [evaluation protocol](evaluation-en.md) for the pass criteria.
 
 ## Path B: train from scratch
 
@@ -225,7 +225,7 @@ uv run --no-sync python scripts/exit_train_v2.py compile --folders runs/xp04-v6/
 
 Windows PowerShell 5.1 drops double quotes passed to native programs; write `\"` for `"` in the JSON there.
 
-### Stage 5: the champion
+### Stage 5: `v2r_xp04_nj025_750`
 
 ```bash
 uv run --no-sync craftzero learn-policy \

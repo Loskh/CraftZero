@@ -1,6 +1,6 @@
-# 复现冠军模型 `v2r_xp04_nj025_750`
+# 复现 `v2r_xp04_nj025_750`
 
-[English](reproduce-en.md) · [评测协议](evaluation.md) · [冠军配置](../configs/champion_v2.yaml) · [训练记录](champion/lineage.json)
+[English](reproduce-en.md) · [评测协议](evaluation.md) · [训练配置](../configs/v2r_xp04_nj025_750.yaml) · [训练记录](v2r_xp04_nj025_750/lineage.json)
 
 有两条路径：路径 A 用发布包中的权重做评测和部署，路径 B 从随机参数训练。所有命令在仓库根目录执行。
 
@@ -21,7 +21,7 @@
 (Get-FileHash <model> -Algorithm SHA256).Hash.ToLower()   # Linux: sha256sum <model>
 ```
 
-结果必须等于 [lineage.json](champion/lineage.json) 中的 `champion.safetensors_sha256`：
+结果必须等于 [lineage.json](v2r_xp04_nj025_750/lineage.json) 中的 `model.safetensors_sha256`：
 
 ```text
 85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d
@@ -43,12 +43,12 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-ffi
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-bench --features v8-tablefree-default --target-dir inference/target-tf
 uv run --no-sync craftzero scenarios --dataset v2 --out runs/coverage-v2/cases
-uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/champion
-uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/champion --verify
-uv run --no-sync python scripts/compare_paired_runs.py --runs runs/accept/champion --labels champion --scenarios runs/coverage-v2/cases --out runs/accept/report
+uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/v2r_xp04_nj025_750
+uv run --no-sync python scripts/policy_paired_benchmark.py --model <model> --bench inference/target-tf/release/craftzero-bench --scenarios runs/coverage-v2/cases --out runs/accept/v2r_xp04_nj025_750 --verify
+uv run --no-sync python scripts/compare_paired_runs.py --runs runs/accept/v2r_xp04_nj025_750 --labels v2r_xp04_nj025_750 --scenarios runs/coverage-v2/cases --out runs/accept/report
 ```
 
-评测可断点续跑，重复同一条命令即可。`--verify` 只读核对，缺任何分片都会失败。要和参照模型比较时，用参照模型和它自己的评测程序另跑一个目录，再把两个目录一起传给 `compare_paired_runs.py`，候选放在最后：`--runs runs/accept/reference runs/accept/champion --labels reference champion`。判定标准见[评测协议](evaluation.md)。
+评测可断点续跑，重复同一条命令即可。`--verify` 只读核对，缺任何分片都会失败。要和参照模型比较时，用参照模型和它自己的评测程序另跑一个目录，再把两个目录一起传给 `compare_paired_runs.py`，候选放在最后：`--runs runs/accept/reference runs/accept/v2r_xp04_nj025_750 --labels reference v2r_xp04_nj025_750`。判定标准见[评测协议](evaluation.md)。
 
 ## 路径 B：从零训练
 
@@ -225,7 +225,7 @@ uv run --no-sync python scripts/exit_train_v2.py compile --folders runs/xp04-v6/
 
 Windows PowerShell 5.1 会丢掉传给原生程序的双引号，需把 JSON 中的 `"` 写成 `\"`。
 
-### Stage 5：冠军
+### Stage 5：`v2r_xp04_nj025_750`
 
 ```bash
 uv run --no-sync craftzero learn-policy \

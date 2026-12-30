@@ -42,11 +42,11 @@ uv run --no-sync python scripts/compare_paired_runs.py --runs runs/accept/refere
 
 - `--only val_7x test_eye` 只跑部分面板。`--expect <frozen.json>` 要求模型、输入、程序和脚本与给定记录完全一致。
 - `compare_paired_runs.py` 把最后一个目录当作候选，输出各面板 JSON 和 `summary_all4.json`。
-- 搜索预设由评测程序的编译特性决定。冠军用 `v8-tablefree-default`。
+- 搜索预设由评测程序的编译特性决定。`v2r_xp04_nj025_750` 用 `v8-tablefree-default`。
 
 ## 无表部署对照（619 Val）
 
-Val 是选型数据，下面的结果不算四面板验收。每个场景 16 个种子，共 9,904 局。原始记录：[S21](champion/val619_s21_zero_table.json)、[S23](champion/val619_s23_raphael_parity.json)。
+Val 是选型数据，下面的结果不算四面板验收。每个场景 16 个种子，共 9,904 局。原始记录：[S21](v2r_xp04_nj025_750/val619_s21_zero_table.json)、[S23](v2r_xp04_nj025_750/val619_s23_raphael_parity.json)。
 
 | 配置 | 达标 | 达标率 | 对 v2h 带表预设（局） | 95% 区间（百分点） | 未完工 | 丢保底 | 每局模拟数 |
 | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
@@ -65,13 +65,13 @@ Val 是选型数据，下面的结果不算四面板验收。每个场景 16 个
 | `use_delineations=1` | 2,374 / 2,384 | 2,374 / 2,384 |
 | 含「好兆头」的配方 | 972 / 1,056 | 971 / 1,056 |
 
-## B07 冠军正式四面板结果（零 Raphael 表）
+## B07 `v2r_xp04_nj025_750` 正式四面板结果（零 Raphael 表）
 
-完整四方配对记录见 [b07_summary_all4.json](champion/b07_summary_all4.json)（同机、同冻结面板、同 300 配对种子、128 步、`[0, 512]` 预算）。对比三项历史基线：`exit44_soup`（`R04`，V1 历史基线）、`V2B-H5`（`B05`，第 1 代纯 MDP 基线）、`v2h_ppg_750`（`B06`，上一代带 Raphael 表 `v6-default` 检查点）与 **最终冠军（`B07`，`v8-tablefree-default` 零表引擎）**。
+完整四方配对记录见 [b07_summary_all4.json](v2r_xp04_nj025_750/b07_summary_all4.json)（同机、同冻结面板、同 300 配对种子、128 步、`[0, 512]` 预算）。对比三项历史基线：`exit44_soup`（`R04`，V1 历史基线）、`V2B-H5`（`B05`，第 1 代纯 MDP 基线）、`v2h_ppg_750`（`B06`，上一代带 Raphael 表 `v6-default` 检查点）与 **最终模型 `v2r_xp04_nj025_750`（`B07`，`v8-tablefree-default` 零表引擎）**。
 
 ### 主面板与 `test` 规范切片（512 次模拟，配方组宏平均）
 
-| 面板或切片 | 场景 | `exit44_soup` (`R04`) | `V2B-H5` (`B05`) | `v2h_ppg_750` (`B06` 带表) | **冠军 (`B07` 零表)** | `B07 vs R04` [95% CI] | `B07 vs B06` [95% CI] |
+| 面板或切片 | 场景 | `exit44_soup` (`R04`) | `V2B-H5` (`B05`) | `v2h_ppg_750` (`B06` 带表) | **`v2r_xp04_nj025_750` (`B07` 零表)** | `B07 vs R04` [95% CI] | `B07 vs B06` [95% CI] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `val_7x`（三轴等权） | 18 | 93.183% | 97.250% | 97.386% | **97.308%**（5,259 / 5,400） | **+4.125 pp** `[+3.511, +4.758]` (+234w) | −0.078 pp `[-0.492, +0.333]` (+1w) |
 | `test_eye` | 10 | 100.000% | 100.000% | 100.000% | **100.000%**（3,000 / 3,000） | +0.000 pp | +0.000 pp |

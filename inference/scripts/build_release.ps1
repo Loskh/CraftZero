@@ -2,7 +2,7 @@
 .SYNOPSIS
     Build the CraftZero core library (craftzero_inference.dll) and craftzero-bench for generic
     x86-64, AVX2 (x86-64-v3) and AVX-512 (x86-64-v4) with optional Profile-Guided Optimization (PGO)
-    and fat LTO. The library is built with -LibFeatures (default: champion table-free preset).
+    and fat LTO. The library is built with -LibFeatures (default: v2r_xp04_nj025_750 table-free preset).
 #>
 param(
     [string]$OutDir = "",

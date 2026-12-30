@@ -1,6 +1,6 @@
 # CraftZero Architecture
 
-This document describes the V2 champion stack (`cz-policy-v2`). Training commands are in the [reproduction guide](reproduce-en.md), and acceptance rules are in the [evaluation protocol](evaluation-en.md).
+This document describes the V2 stack of `v2r_xp04_nj025_750` (`cz-policy-v2`). Training commands are in the [reproduction guide](reproduce-en.md), and acceptance rules are in the [evaluation protocol](evaluation-en.md).
 
 ## Module layout
 
@@ -21,7 +21,7 @@ CraftZero/
 ├── datagen/            # Python: simulator, scenarios, PPO trainer and `craftzero` CLI
 ├── training/           # Python: earlier V1 training loop and safetensors export
 ├── scripts/            # Opening fit, search collection and compile, paired evaluation
-├── configs/            # champion_v2.yaml, champion_v2_smoke.yaml and dataset configs
+├── configs/            # v2r_xp04_nj025_750.yaml, v2r_xp04_nj025_750_smoke.yaml and dataset configs
 ├── data/               # Recipe, equipment and frozen benchmark tables
 └── tests/              # Python test suite
 ```
@@ -71,7 +71,7 @@ Plans are bounded by node counts rather than wall-clock time, so handoff decisio
 | --- | --- | --- |
 | none | Library defaults | Trajectory collection (it passes tuning explicitly) |
 | `v6-default` | Raphael tables, 25,000-node handoff probe, horizon gate | Previous-generation reference |
-| `v8-tablefree-default` | Table-free handoff, horizon gate, `esc_soft` | Champion serving and evaluation |
+| `v8-tablefree-default` | Table-free handoff, horizon gate, `esc_soft` | `v2r_xp04_nj025_750` serving and evaluation |
 
 `long-crafts` raises the C ABI step limit from 80 to 128. The table-free oracle is a creation option: `table_free` in `cz_create_json`, which defaults to on in `v8-tablefree-default` builds.
 

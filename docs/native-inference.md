@@ -2,7 +2,7 @@
 
 C ABI 与 C# 绑定直接加载 `cz-policy-v2` 权重。构建目标为 x64。默认动态库只需模型权重，启用 `catalog` 后支持读取外部配方快照。原有 Python 用的 `craftzero_solver` 保持独立。
 
-## 冠军部署（无表模式）
+## `v2r_xp04_nj025_750` 部署（无表模式）
 
 CraftZero 只以进程内库的形式提供，没有 HTTP 服务。无表模式、`esc_soft` 和低成本预算都由 `cz_create_json` 的选项控制，完整选项见 [JSON 接口](api.md#cz_create_json-options)：
 
@@ -20,7 +20,7 @@ using var engine = Inference.FromOptionsJson("{\"model\":\"model.safetensors\"}"
 在仓库根目录执行。Windows 产物位于 `inference/target/release/craftzero_inference.dll`，Linux 对应 `libcraftzero_inference.so`。
 
 ```powershell
-# 冠军模型在 128 步上训练，使用 long-crafts
+# v2r_xp04_nj025_750 在 128 步上训练，使用 long-crafts
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features long-crafts
 
 # 同时支持外部配方查询

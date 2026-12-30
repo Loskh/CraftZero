@@ -2,7 +2,7 @@
 
 CraftZero ships as an in-process native library (`craftzero_inference.dll`, `libcraftzero_inference.so`). It has no HTTP server. The [C header](../inference/include/craftzero.h) and [C# binding](../inference/bindings/CraftZero.cs) wrap the functions below; see [native inference](native-inference.md) for building and ownership rules.
 
-## Build the champion library
+## Build the library for `v2r_xp04_nj025_750`
 
 ```bash
 cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features "catalog,long-crafts,v8-tablefree-default"
