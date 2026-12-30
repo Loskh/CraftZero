@@ -1181,6 +1181,17 @@ impl FinishSolver {
                 cur = no_hs;
             }
         }
+        // Stellar Steady Hand charges last the whole mission, not one craft, while
+        // CP comes back. Spend a charge only when no line without one finishes.
+        if cur.stellar_steady_hand_charges > 0 {
+            let no_ssh = SimState {
+                stellar_steady_hand_charges: 0,
+                ..cur
+            };
+            if self.can_finish(&no_ssh) {
+                cur = no_ssh;
+            }
+        }
         let mut remaining = self.min_finish_steps(&cur)?;
         let mut seq = Vec::with_capacity(remaining as usize + 1);
 

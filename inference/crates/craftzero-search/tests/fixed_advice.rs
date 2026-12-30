@@ -264,3 +264,49 @@ fn finish_sequence_avoids_spending_delineation_when_unnecessary() {
     }
     assert!(cur.is_completed(&ctx));
 }
+
+#[test]
+fn finish_keeps_stellar_steady_hand_for_later_crafts() {
+    let recipe = RaphaelCatalog::load_embedded()
+        .unwrap()
+        .to_recipe_spec(37968, 100)
+        .unwrap();
+    let stats = CrafterStats {
+        craftsmanship: 5807,
+        control: 5416,
+        cp: 649,
+        ..Default::default()
+    };
+    let ctx = SimContext::create(recipe, stats, 0, None, 128);
+    assert!(ctx.recipe.stellar_steady_hand_charges > 0);
+    // Steady Hand, Rapid and Rapid finish here, but so do three steps that spend
+    // only CP, which every craft refills.
+    let state = SimState {
+        step: 14,
+        progress: 3906,
+        quality: ctx.recipe.quality,
+        durability: 30,
+        cp: 86,
+        ..SimState::initial(&ctx)
+    };
+    let oracle = ScenarioOracle::new(ctx.clone(), 0.001, 1).unwrap();
+    let seq = oracle.find_finish_sequence(&state).unwrap();
+    assert!(!seq.contains(&Action::StellarSteadyHand));
+    let mut cur = state;
+    for &act in &seq {
+        assert!(is_action_legal(&cur, &ctx, act, true));
+        cur = apply_action_outcome(&cur, &ctx, act, true);
+    }
+    assert!(cur.is_completed(&ctx));
+    assert_ne!(
+        fixed_advice(&state, &ctx, &oracle).map(|a| a.0),
+        Some(Action::StellarSteadyHand)
+    );
+
+    // With too little CP for that line, a charge is still worth spending.
+    let poor = SimState { cp: 0, ..state };
+    assert_eq!(
+        fixed_advice(&poor, &ctx, &oracle),
+        Some((Action::StellarSteadyHand, "finish"))
+    );
+}
