@@ -122,6 +122,8 @@ namespace CraftZero
         [DllImport(Library, CallingConvention = Cdecl)]
         private static extern IntPtr cz_reset(Inference instance);
         [DllImport(Library, CallingConvention = Cdecl)]
+        private static extern IntPtr cz_trace(Inference instance, byte[]? dir, uint keep, byte[]? client);
+        [DllImport(Library, CallingConvention = Cdecl)]
         private static extern void cz_destroy(IntPtr instance);
         [DllImport(Library, CallingConvention = Cdecl)]
         private static extern void cz_string_free(IntPtr text);
@@ -214,6 +216,11 @@ namespace CraftZero
 
         /// Forget all crafts and reseed the RNG. Answers then match a new instance; the model stays loaded.
         public void Reset() => Check(cz_reset(this));
+
+        /// Trace every later AdviseJson call to one JSON Lines file per craft in directory, keeping the
+        /// newest keep files (0 = 50). Each new craft resets the instance first. Null stops tracing.
+        public void Trace(string? directory, uint keep = 0, string? client = null) =>
+            Check(cz_trace(this, directory == null ? null : Utf8(directory), keep, client == null ? null : Utf8(client)));
 
         protected override bool ReleaseHandle()
         {
