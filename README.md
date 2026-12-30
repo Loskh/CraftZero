@@ -4,9 +4,7 @@
 
 CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离散随机模拟器、纯网络策略/价值模型和随机树搜索（Chance-Node MCTS）。
 
-## V2 冠军模型
-
-https://huggingface.co/Loskh/CraftZero
+权重地址：https://huggingface.co/Loskh/CraftZero
 
 ## 快速开始：构建核心库
 

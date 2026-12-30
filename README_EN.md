@@ -4,9 +4,7 @@
 
 CraftZero is a research project on sequential decision-making for **Final Fantasy XIV** crafting: a discrete stochastic simulator, a learned policy/value network and chance-node tree search (MCTS).
 
-## V2 champion
-
-https://huggingface.co/Loskh/CraftZero
+Weights: https://huggingface.co/Loskh/CraftZero
 
 ## Quick start: build the core library
 
