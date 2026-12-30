@@ -191,12 +191,14 @@ impl Handle {
                 "tuning": tuning,
             },
         });
-        // Paths are machine-specific. A replay adds its own model path back.
+        // Paths are machine-specific and a replay adds its own model path back. Unset options
+        // and the disk cache size, which only applies with a cache folder, keep their defaults.
         let mut portable = serde_json::to_value(options).map_err(|e| e.to_string())?;
         if let Some(map) = portable.as_object_mut() {
-            for key in ["model", "catalog", "cache_dir"] {
-                map.remove(key);
-            }
+            map.retain(|k, v| {
+                !v.is_null()
+                    && !["model", "catalog", "cache_dir", "cache_max_mb"].contains(&k.as_str())
+            });
         }
         let trace_engine = json!({
             "model": Path::new(&options.model).file_name().map(|n| n.to_string_lossy()),
@@ -306,7 +308,10 @@ pub unsafe extern "C" fn cz_advise_json(
             let req = serde_json::from_str(text).map_err(|e| e.to_string())?;
             serde_json::to_string(&h.run(&req)?).map_err(|e| e.to_string())
         };
-        let mut tracer = h.trace.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tracer = h
+            .trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let result = match tracer.as_mut() {
             None => advise(),
             Some(t) => {
@@ -338,7 +343,10 @@ pub unsafe extern "C" fn cz_trace(
         let h = unsafe { handle.as_ref() }.ok_or("null handle")?;
         let dir = unsafe { optional(dir)? };
         let client = unsafe { optional(client)? }.unwrap_or_default().to_owned();
-        let mut tracer = h.trace.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tracer = h
+            .trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match (dir, tracer.as_mut()) {
             (None, _) => *tracer = None,
             (Some(dir), current) => {
