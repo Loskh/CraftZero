@@ -20,8 +20,9 @@ use options::CreateOptions;
 use serde_json::{Value, json};
 use types::{CzAdvice, CzRequest};
 
-/// Version 2 adds `cz_create_json` and `cz_info_json`. Version 1 structs are unchanged.
-pub const ABI_VERSION: u32 = 2;
+/// Version 2 adds `cz_create_json` and `cz_info_json`. Version 3 adds `cz_reset`.
+/// Version 1 structs are unchanged.
+pub const ABI_VERSION: u32 = 3;
 
 pub struct Handle {
     engine: Mutex<InferenceEngine>,
@@ -305,6 +306,24 @@ pub unsafe extern "C" fn cz_lookup_json(
             let _ = (h, query);
             Err("library built without catalog support".into())
         }
+    })
+}
+
+/// Drop every search tree, prepared scenario and background probe, and reseed the RNG.
+/// The handle then answers exactly like a newly created one, without reloading the model.
+///
+/// # Safety
+/// handle must be live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cz_reset(handle: *const Handle) -> *mut c_char {
+    boundary(|| {
+        let h = unsafe { handle.as_ref() }.ok_or("null handle")?;
+        let mut engine = h.engine.lock().unwrap_or_else(|err| {
+            h.engine.clear_poison();
+            err.into_inner()
+        });
+        engine.reset();
+        Ok(())
     })
 }
 

@@ -48,7 +48,7 @@ Returns model metadata, the resolved options and `status`. After a worker panic 
 ```json
 {
   "status": "ok",
-  "abi_version": 2,
+  "abi_version": 3,
   "rules_version": "7.x-20261226.1",
   "max_steps": 128,
   "model": {
