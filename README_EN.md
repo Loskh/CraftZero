@@ -4,7 +4,7 @@
 
 CraftZero is a research project on sequential decision-making for **Final Fantasy XIV** crafting: a discrete stochastic simulator, a learned policy/value network and chance-node tree search (MCTS).
 
-## V2 champion: `v2r_xp04_nj025_750`
+## V2 champion: `craftzero-v2-1230`
 
 | Property | Value |
 | --- | --- |
@@ -14,7 +14,7 @@ CraftZero is a research project on sequential decision-making for **Final Fantas
 | Finishing | Table-free deterministic handoff (`table_free`), no Raphael DP table |
 | Weights SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-The weights file `v2r_xp04_nj025_750.safetensors` is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
+The weights file `craftzero-v2-1230.safetensors` is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
 
 ## Quick start: build the core library
 
@@ -27,7 +27,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 The output is `inference/target/release/craftzero_inference.dll` (`libcraftzero_inference.so` on Linux). Builds with `v8-tablefree-default` use table-free mode by default, so an instance needs only the weights path:
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
 Console.WriteLine(engine.InfoJson());
 ```
 
@@ -49,7 +49,7 @@ Console.WriteLine(engine.InfoJson());
 
 ### Four-panel acceptance (B07: table-free champion)
 
-The champion `v2r_xp04_nj025_750` passed all four paired acceptance panels with the table-free preset (`v8-tablefree-default`, zero Raphael DP tables; 300 paired seeds per scenario, 512 simulations, 128 steps; full record in [b07_summary_all4.json](docs/champion/b07_summary_all4.json)):
+The champion `craftzero-v2-1230` passed all four paired acceptance panels with the table-free preset (`v8-tablefree-default`, zero Raphael DP tables; 300 paired seeds per scenario, 512 simulations, 128 steps; full record in [b07_summary_all4.json](docs/champion/b07_summary_all4.json)):
 
 | Panel | Scenarios | Pure / 512 macro | B07 target hits (pooled) | vs V1 `exit44_soup` | vs table-based `B06` | Bust / Lost | Wall / Peak RAM (vs `B06`) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

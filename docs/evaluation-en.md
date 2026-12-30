@@ -67,11 +67,11 @@ By slice (hits / games):
 
 ## B07 champion four-panel acceptance results (table-free)
 
-Full paired four-way record in [b07_summary_all4.json](champion/b07_summary_all4.json) (same machine, frozen panels, 300 paired seeds per case, 128 steps, `[0, 512]` budgets). Compares historical V1 baseline `exit44_soup` (`R04`), Gen-1 pure-MDP baseline `V2B-H5` (`B05`), previous-generation table-based checkpoint `v2h_ppg_750` (`B06`, `v6-default` with Raphael DP tables), and the **final table-free champion `v2r_xp04_nj025_750` (`B07`, `v8-tablefree-default`)**.
+Full paired four-way record in [b07_summary_all4.json](champion/b07_summary_all4.json) (same machine, frozen panels, 300 paired seeds per case, 128 steps, `[0, 512]` budgets). Compares historical V1 baseline `exit44_soup` (`R04`), Gen-1 pure-MDP baseline `V2B-H5` (`B05`), previous-generation table-based checkpoint `v2h_ppg_750` (`B06`, `v6-default` with Raphael DP tables), and the **final table-free champion `craftzero-v2-1230` (`B07`, `v8-tablefree-default`)**.
 
 ### Main panels & canonical `test` slices (512 simulations, recipe-group macro average)
 
-| Panel or slice | Scenarios | `exit44_soup` (`R04`) | `V2B-H5` (`B05`) | `v2h_ppg_750` (`B06` table) | **`v2r_xp04_nj025_750` (`B07` table-free)** | `B07 vs R04` [95% CI] | `B07 vs B06` [95% CI] |
+| Panel or slice | Scenarios | `exit44_soup` (`R04`) | `V2B-H5` (`B05`) | `v2h_ppg_750` (`B06` table) | **`craftzero-v2-1230` (`B07` table-free)** | `B07 vs R04` [95% CI] | `B07 vs B06` [95% CI] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `val_7x` (3-axis equal) | 18 | 93.183% | 97.250% | 97.386% | **97.308%** (5,259 / 5,400) | **+4.125 pp** `[+3.511, +4.758]` (+234w) | −0.078 pp `[-0.492, +0.333]` (+1w) |
 | `test_eye` | 10 | 100.000% | 100.000% | 100.000% | **100.000%** (3,000 / 3,000) | +0.000 pp | +0.000 pp |

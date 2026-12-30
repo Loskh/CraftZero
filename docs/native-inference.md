@@ -11,7 +11,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 ```
 
 ```csharp
-using var engine = Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+using var engine = Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
 ```
 
 `v8-tablefree-default` 构建中 `table_free` 默认为 `true`，`uncertain_escape` 已开启。其他构建可显式传 `"table_free": true`。低成本预设追加 `"confident_budget": 64, "low_value_threshold": 0.03`。无表预言机与 `TableFreeHandoff` 的原理见[架构说明](architecture.md#table-free-mode)。
@@ -38,7 +38,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 ```csharp
 using CraftZero;
 
-using var engine = new Inference(args[0]);   // v2r_xp04_nj025_750.safetensors
+using var engine = new Inference(args[0]);   // craftzero-v2-1230.safetensors
 var req = CzRequest.Create();
 req.CraftId = 42;
 req.Sims = 512;
@@ -71,7 +71,7 @@ System.Console.WriteLine(advice.Action);
 每次发布使用新文件名和递增的整数版本。先用目标引擎验证权重，再用 OpenSSL 和发布私钥生成签名清单。私钥默认在发布者本机 `~/.config/craftzero/model-signing.pem`，请独立备份，勿提交或随包分发。更换密钥须同步更新客户端公钥。
 
 ```sh
-python inference/scripts/sign_model.py /path/to/v2r_xp04_nj025_750.safetensors --version <N> --output models/manifest.json
+python inference/scripts/sign_model.py /path/to/craftzero-v2-1230.safetensors --version <N> --output models/manifest.json
 ```
 
 仅兼容现有规则与模型协议的版本可直接更新。新的协议或制作规则需先发布适配的客户端。只支持 `cz-v4.1` 的旧客户端无法加载 `cz-policy-v2`。
@@ -103,7 +103,7 @@ python datagen/src/craftzero/catalog_gen.py --output data/raphael_catalog.next.j
 cd inference
 cargo test --locked -p craftzero-engine -p craftzero-core -p craftzero-data -p craftzero-inference -p craftzero-search --features craftzero-inference/catalog
 cargo build --locked --release -p craftzero-inference --features catalog,long-crafts,v8-tablefree-default
-LD_LIBRARY_PATH="$PWD/target/release" dotnet run --project bindings/Smoke -- /path/to/v2r_xp04_nj025_750.safetensors ../data/raphael_catalog.json
+LD_LIBRARY_PATH="$PWD/target/release" dotnet run --project bindings/Smoke -- /path/to/craftzero-v2-1230.safetensors ../data/raphael_catalog.json
 ```
 
 默认 DLL 的冒烟测试省略第二个参数。Windows 先编译 Smoke，将 DLL 放在 Smoke 程序集旁再运行。冒烟测试同时检查无表实例与默认实例的配方计算一致。

@@ -24,7 +24,7 @@ The HTTP mode is gone. CraftZero ships only as the in-process `craftzero-inferen
 
 ### 升级说明
 
-冠军模型换为 `v2r_xp04_nj025_750`（`cz-policy-v2`，512×4，128 步）。服务端需用 `--features "long-crafts,v8-tablefree-default"` 重新构建，并在运行时传入 `--table-free` 和 `--model`。不传 `--model` 时仍只查找 V1 的 `exit44_soup.safetensors`。
+冠军模型换为 `craftzero-v2-1230`（`cz-policy-v2`，512×4，128 步）。服务端需用 `--features "long-crafts,v8-tablefree-default"` 重新构建，并在运行时传入 `--table-free` 和 `--model`。不传 `--model` 时仍只查找 V1 的 `exit44_soup.safetensors`。
 
 ### 新增
 
@@ -38,7 +38,7 @@ The HTTP mode is gone. CraftZero ships only as the in-process `craftzero-inferen
 
 ### English
 
-The champion is now `v2r_xp04_nj025_750` (`cz-policy-v2`, 512×4, 128 steps). Rebuild the server with `--features "long-crafts,v8-tablefree-default"` and pass both `--table-free` and `--model` at runtime; without `--model` the server still looks only for the V1 `exit44_soup.safetensors`.
+The champion is now `craftzero-v2-1230` (`cz-policy-v2`, 512×4, 128 steps). Rebuild the server with `--features "long-crafts,v8-tablefree-default"` and pass both `--table-free` and `--model` at runtime; without `--model` the server still looks only for the V1 `exit44_soup.safetensors`.
 
 This release adds the time-homogeneous pure-MDP `cz-policy-v2` schema, table-free deterministic handoff without Raphael DP tables, gated uncertain-root prior escape (`esc_soft`), optional budget controls, champion and smoke configs, a reproduction guide and a four-panel evaluation protocol. It removes the `craftzero reproduce` subcommand and the V1 training configs and guides.
 
