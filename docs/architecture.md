@@ -6,7 +6,7 @@ This document describes the V2 champion stack (`cz-policy-v2`). Training command
 
 ```text
 CraftZero/
-├── inference/          # Rust workspace (11 crates)
+├── inference/          # Rust workspace (10 crates)
 │   └── crates/
 │       ├── raphael-sim/          # FFXIV crafting simulator core (Raphael)
 │       ├── raphael-solver/       # Finish / quality upper bound / step lower bound solvers, cache I/O
@@ -15,8 +15,7 @@ CraftZero/
 │       ├── craftzero-search/     # Gumbel Sequential Halving MCTS, handoff, table-free oracle, sessions
 │       ├── craftzero-data/       # Recipe catalog loading, matching and lookup
 │       ├── craftzero-engine/     # Shared request protocol and advice execution
-│       ├── craftzero-inference/  # C ABI for in-process use
-│       ├── craftzero-serve/      # HTTP server (/health, /advise, /recipes/lookup), JSONL logger
+│       ├── craftzero-inference/  # Core library: C ABI (craftzero_inference.dll/.so)
 │       ├── craftzero-bench/      # Paired evaluation, trajectory collection, native vector environment
 │       └── craftzero-ffi/        # cdylib `craftzero_solver` for Python
 ├── datagen/            # Python: simulator, scenarios, PPO trainer and `craftzero` CLI
@@ -58,7 +57,7 @@ That is 2,358,058 parameters. The value network is a separate nonlinear MLP with
 
 ## Table-free mode
 
-`--table-free` builds no Raphael quality-upper-bound or step-lower-bound DP table.
+`table_free` builds no Raphael quality-upper-bound or step-lower-bound DP table.
 
 - The **zero-table oracle** (`oracle_without_tables`) provides the rules and a progress-only finisher.
 - `TableFreeBounds` computes quality and step bounds on demand. Without tables, these replace the solver's values in responses and leaf checks.
@@ -74,19 +73,19 @@ Plans are bounded by node counts rather than wall-clock time, so handoff decisio
 | `v6-default` | Raphael tables, 25,000-node handoff probe, horizon gate | Previous-generation reference |
 | `v8-tablefree-default` | Table-free handoff, horizon gate, `esc_soft` | Champion serving and evaluation |
 
-`long-crafts` raises the server and C ABI step limit from 80 to 128. The server's table-free oracle is a runtime switch: pass `--table-free` as well as building with the preset.
+`long-crafts` raises the C ABI step limit from 80 to 128. The table-free oracle is a creation option: `table_free` in `cz_create_json`, which defaults to on in `v8-tablefree-default` builds.
 
 ## Inference pipeline
 
-1. **Recipe and stats resolution.** `craftzero-serve` embeds the recipe catalog. `--catalog <path>` or `<exe_dir>/raphael_catalog.json` override it. The [native API](native-inference.md) takes resolved recipe values.
-2. **Weights.** Pass `--model <path>`. `craftzero-nn` loads `cz-policy-v2` fp32 safetensors, validates the metadata and rejects unexpected tensors.
+1. **Recipe and stats resolution.** The [core library](native-inference.md) takes resolved recipe values (`rlvl`, `is_cosmic`). Callers fill them from game data or `cz_lookup_json` against an external `raphael_catalog.json`.
+2. **Weights.** Pass the `model` path at creation. `craftzero-nn` loads `cz-policy-v2` fp32 safetensors, validates the metadata and rejects unexpected tensors.
 3. **Oracle and search.** As above.
 4. **Sessions.** An LRU cache keeps per-craft trees, isolates preview requests (`editor`, `recipe_note`, `rollout`, `preview`, `simulation`) and supports prediction rollback.
 
 ## Persistent solver cache (table mode only)
 
-Without `--table-free`, `craftzero-serve` stores solver tables on disk in the block-compressed `CZSC0004` format (Zstd, parallel encode and decode), written atomically and evicted by LRU above `--cache-max-mb`. Table-free mode does not use the cache.
+With `table_free` off and a `cache_dir` set, the core library stores solver tables on disk in the block-compressed `CZSC0004` format (Zstd, parallel encode and decode), written atomically and evicted by LRU above `cache_max_mb`. Table-free mode does not use the cache.
 
 ## Concurrency note
 
-`PersistentSolver` uses Rayon internally. Never call it from inside an outer Rayon `into_par_iter()` while holding a `RwLock::write()` guard, which can deadlock. Use OS threads with `ScenarioOracle::fork_worker()` (as `craftzero-bench` does) or serialize access behind a `Mutex` (as `craftzero-serve` does).
+`PersistentSolver` uses Rayon internally. Never call it from inside an outer Rayon `into_par_iter()` while holding a `RwLock::write()` guard, which can deadlock. Use OS threads with `ScenarioOracle::fork_worker()` (as `craftzero-bench` does) or serialize access behind a `Mutex` (as `craftzero-inference` does).

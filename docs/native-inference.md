@@ -2,17 +2,19 @@
 
 C ABI 与 C# 绑定直接加载 `cz-policy-v2` 权重。构建目标为 x64。默认动态库只需模型权重，启用 `catalog` 后支持读取外部配方快照。原有 Python 用的 `craftzero_solver` 保持独立。
 
-## 与 `craftzero-serve` 的区别
+## 冠军部署（无表模式）
 
-无表模式目前只在服务端提供。进程内接口没有 `--table-free`、`--uncertain-escape`、`--confident-budget`、`--low-value-threshold` 这些开关，并且始终构建 Raphael DP 表。需要无表部署时请使用 [HTTP 服务](serve-api.md)：
+CraftZero 只以进程内库的形式提供，没有 HTTP 服务。无表模式、`esc_soft` 和低成本预算都由 `cz_create_json` 的选项控制，完整选项见 [JSON 接口](api.md#cz_create_json-options)：
 
-```bash
-cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
-inference/target/release/craftzero-serve --table-free --model <path>/v2r_xp04_nj025_750.safetensors
+```powershell
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features "catalog,long-crafts,v8-tablefree-default"
 ```
 
-服务端的 `--uncertain-escape`（在 `v8-tablefree-default` 构建中已默认开启）、`--confident-budget 64` 和 `--low-value-threshold 0.03` 见[参数表](serve-api.md)。无表预言机与 `TableFreeHandoff` 的原理见[架构说明](architecture.md#table-free-mode)。
+```csharp
+using var engine = Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+```
 
+`v8-tablefree-default` 构建中 `table_free` 默认为 `true`，`uncertain_escape` 已开启。其他构建可显式传 `"table_free": true`。低成本预设追加 `"confident_budget": 64, "low_value_threshold": 0.03`。无表预言机与 `TableFreeHandoff` 的原理见[架构说明](architecture.md#table-free-mode)。
 ## 构建与安装
 
 在仓库根目录执行。Windows 产物位于 `inference/target/release/craftzero_inference.dll`，Linux 对应 `libcraftzero_inference.so`。
@@ -27,7 +29,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 
 不加 `long-crafts` 时步数上限为 80。上限由构建选项固定，切换权重不会改变上限。不同构建的文件名相同，请分目录保存（`--target-dir`）。
 
-默认构建使用库的默认搜索设置。要在带表模式下启用服务端预设（地平线门控、设计变动直通、节点限额接管），可追加特性 `craftzero-search/v6-default`，即 B06 参考评测所用的预设。
+默认构建使用库的默认搜索设置。要在带表模式下启用 B06 预设（地平线门控、设计变动直通、节点限额接管），可追加特性 `craftzero-search/v6-default`，即 B06 参考评测所用的预设。
 
 ## C# 接入
 
@@ -56,7 +58,7 @@ System.Console.WriteLine(advice.Action);
 - 对同一次制作复用引擎和 `CraftId`，在工作线程按步顺序调用。实际制作设 `Source = 0`，预演设 `Source = 1`。宿主显示结果前应核对制作和步数，避免采用过期建议。
 - `Stats` 是最终属性，专家之证的加成已计入。协议不含图纸数量，专家默认按持有三张图纸处理。
 - `RecipeLevel` 使用等级同步后的配方等级表行号。`IsCosmic` 取决于配方所属任务。配方记录初始次数，盘面记录剩余次数、增益持续时间与技能可用状态。
-- `CzRequest.Create()` 默认目标为满品质，未观察到上一步动作。可通过 `TargetQuality` 指定收藏品目标品质，设为 0 时只完成进展。`ObservedAction` 和返回的 `Action` 使用 [CraftZero 动作编号](serve-api.md#action-id-reference-037)，其中 35 为宇宙稳手，37 为奇迹之材。
+- `CzRequest.Create()` 默认目标为满品质，未观察到上一步动作。可通过 `TargetQuality` 指定收藏品目标品质，设为 0 时只完成进展。`ObservedAction` 和返回的 `Action` 使用 [CraftZero 动作编号](api.md#action-id-reference-037)，其中 35 为宇宙稳手，37 为奇迹之材。
 
 ## 模型分发
 
@@ -74,19 +76,20 @@ python inference/scripts/sign_model.py /path/to/v2r_xp04_nj025_750.safetensors -
 
 仅兼容现有规则与模型协议的版本可直接更新。新的协议或制作规则需先发布适配的客户端。只支持 `cz-v4.1` 的旧客户端无法加载 `cz-policy-v2`。
 
-## ABI v1
+## ABI v2
 
 [C 头文件](../inference/include/craftzero.h) 使用默认对齐、C 调用约定、UTF-8 零结尾字符串。C# 封装使用 SafeHandle。调用会阻塞当前线程。每个实例独立持有模型和会话缓存。线程参数默认 1，0 表示使用全部核心。可选目录缓存最大 2048 MB。
 
-- `cz_abi_version()` 返回 1。先用 `cz_create` 创建实例，再调用 `cz_advise`。结构体不经过 JSON。请求和输出在 x64 上分别是 136 和 24 字节。返回的 action 为 -1 时没有动作。
-- `cz_advise_json` 可获取候选动作、模型评分和元数据。它复用 [HTTP 请求协议](serve-api.md)，额外要求显式传入正整数 `recipe.rlvl` 和布尔值 `recipe.is_cosmic`。
+- `cz_abi_version()` 返回 2。v2 新增 `cz_create_json` 和 `cz_info_json`，v1 的结构体和函数不变。先用 `cz_create` 或 `cz_create_json` 创建实例，再调用 `cz_advise`。结构体不经过 JSON。请求和输出在 x64 上分别是 136 和 24 字节。返回的 action 为 -1 时没有动作。
+- `cz_advise_json` 可获取候选动作、模型评分和元数据。请求格式见 [JSON 接口](api.md#cz_advise_json)，要求显式传入正整数 `recipe.rlvl` 和布尔值 `recipe.is_cosmic`。
+- `cz_info_json` 返回模型元数据、解析后的选项和 `status`，用于启动自检。
 - `cz_lookup_json` 接受例如 `{"recipe_id":37391,"level":100}` 的过滤条件，返回 matches 和 total。需启用 catalog 并在创建时指定文件路径。即便加载了目录，推理仍直接使用传入的配方。
 - 创建、查询和推理成功时返回空指针。失败时返回错误字符串。所有返回的错误和 JSON 字符串都由调用方用 `cz_string_free` 释放一次。所有调用结束后用 `cz_destroy` 释放句柄。后台线程池可能继续存活，DLL 应保留到进程退出。
 - 使用可信权重和配方快照。调用方负责遵守指针、长度和生命周期约定。进程内推理与宿主共享内存及资源。
 
 ## 更新配方快照
 
-构建不访问网络。HTTP 构建由 craftzero-data 的 embedded 特性压缩并嵌入仓库的 `data/raphael_catalog.json`。启用 `catalog` 的动态库可以读取同格式的外部 JSON。更新时可在仓库根目录运行以下命令。需要 Python 3.11 以上，无额外依赖。
+构建不访问网络。启用 `catalog` 的动态库读取仓库 `data/raphael_catalog.json` 同格式的外部 JSON。更新时可在仓库根目录运行以下命令。需要 Python 3.11 以上，无额外依赖。
 
 ```sh
 python datagen/src/craftzero/catalog_gen.py --output data/raphael_catalog.next.json
@@ -98,9 +101,9 @@ python datagen/src/craftzero/catalog_gen.py --output data/raphael_catalog.next.j
 
 ```sh
 cd inference
-cargo test --locked -p craftzero-engine -p craftzero-core -p craftzero-data -p craftzero-inference -p craftzero-search -p craftzero-serve --features craftzero-inference/catalog
-cargo build --locked --release -p craftzero-inference --features catalog,long-crafts
+cargo test --locked -p craftzero-engine -p craftzero-core -p craftzero-data -p craftzero-inference -p craftzero-search --features craftzero-inference/catalog
+cargo build --locked --release -p craftzero-inference --features catalog,long-crafts,v8-tablefree-default
 LD_LIBRARY_PATH="$PWD/target/release" dotnet run --project bindings/Smoke -- /path/to/v2r_xp04_nj025_750.safetensors ../data/raphael_catalog.json
 ```
 
-默认 DLL 的冒烟测试省略第二个参数。Windows 先编译 Smoke，将 DLL 放在 Smoke 程序集旁再运行。若测试时已启动使用相同权重的全新 HTTP 实例，可传入第三个参数 `http://127.0.0.1:8765` 核对首次动作和配方计算结果。
+默认 DLL 的冒烟测试省略第二个参数。Windows 先编译 Smoke，将 DLL 放在 Smoke 程序集旁再运行。冒烟测试同时检查无表实例与默认实例的配方计算一致。

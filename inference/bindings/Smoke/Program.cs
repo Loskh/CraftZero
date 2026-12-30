@@ -14,9 +14,9 @@ static void Invalid(Action call)
     throw new Exception("Invalid call succeeded");
 }
 
-if (args.Length is < 1 or > 3 || args[0].StartsWith("--", StringComparison.Ordinal))
+if (args.Length is < 1 or > 2 || args[0].StartsWith("--", StringComparison.Ordinal))
 {
-    Console.Error.WriteLine("Usage: Smoke <weights> [catalog [http-base-url]]");
+    Console.Error.WriteLine("Usage: Smoke <weights> [catalog]");
     Environment.ExitCode = 2;
     return;
 }
@@ -62,14 +62,15 @@ req.State.Condition = 0;
 req.State.Progress = req.Recipe.MaxProgress;
 var done = engine.Advise(req);
 Check(done.Terminal == 1 && done.CanFinish == 1 && done.Action == -1, "Terminal state");
-if (args.Length > 2)
+Check((string)JsonNode.Parse(engine.InfoJson())!["status"]! == "ok", "Info status");
+Invalid(() => Inference.FromOptionsJson("""{"model":"x","unknown":1}""").Dispose());
+var options = new JsonObject { ["model"] = args[0], ["table_free"] = true };
+using (var tableFree = Inference.FromOptionsJson(options.ToJsonString()))
 {
-    using var http = new HttpClient();
-    using var body = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
-    var reply = await http.PostAsync(args[2] + "/advise", body);
-    var remote = JsonNode.Parse(await reply.Content.ReadAsStringAsync())!;
-    Check(first.Action == (int)remote["action"]!, "Different first action via HTTP");
-    foreach (var field in new[] { "base_progress", "base_quality", "target_quality", "condition_source" })
-        Check(JsonNode.DeepEquals(second["meta"]![field], remote["meta"]![field]), field);
+    var info = JsonNode.Parse(tableFree.InfoJson())!;
+    Check((bool)info["options"]!["table_free"]!, "Table-free option");
+    var advice = JsonNode.Parse(tableFree.AdviseJson(json))!;
+    Check(JsonNode.DeepEquals(second["meta"]!["base_progress"], advice["meta"]!["base_progress"]), "Table-free recipe");
+    Check(JsonNode.DeepEquals(second["meta"]!["base_quality"], advice["meta"]!["base_quality"]), "Table-free recipe");
 }
 Console.WriteLine($"OK, first action {first.Action}, {first.SimsExecuted} simulations");

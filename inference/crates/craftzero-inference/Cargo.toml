@@ -1,6 +1,6 @@
 [package]
 name = "craftzero-inference"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [lints]
@@ -11,6 +11,7 @@ craftzero-core = { workspace = true }
 craftzero-search = { workspace = true }
 craftzero-engine = { workspace = true }
 craftzero-nn = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 craftzero-data = { workspace = true, optional = true }
 
@@ -20,3 +21,5 @@ crate-type = ["cdylib"]
 [features]
 long-crafts = ["craftzero-engine/long-crafts"]
 catalog = ["dep:craftzero-data"]
+v6-default = ["craftzero-search/v6-default"]
+v8-tablefree-default = ["craftzero-search/v8-tablefree-default"]

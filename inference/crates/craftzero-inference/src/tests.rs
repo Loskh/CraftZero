@@ -1,0 +1,247 @@
+use super::*;
+use craftzero_core::{CrafterStats, NUM_ACTIONS, legal_action_mask};
+use craftzero_nn::policy::POLICY_DIM;
+
+/// Hand-encode the `.safetensors` layout: u64 header length, JSON header, data.
+/// All weights are zero except the value head bias, which pins the heads to
+/// `p_success = sigmoid(0)` and `rem_steps = 40 * 0.5`.
+fn write_policy_v2(path: &Path) {
+    const D: usize = 16;
+    const VH: usize = 8;
+    let mut shapes: Vec<(String, Vec<usize>)> = Vec::new();
+    for (prefix, out, input) in [
+        ("proj", D, POLICY_DIM),
+        ("blocks.0.fc.1", D, D),
+        ("blocks.0.fc.3", D, D),
+        ("p_head.2", NUM_ACTIONS, D),
+        ("v_mlp.0", VH, D + POLICY_DIM),
+        ("v_mlp.2", 4, VH),
+    ] {
+        shapes.push((format!("{prefix}.weight"), vec![out, input]));
+        shapes.push((format!("{prefix}.bias"), vec![out]));
+    }
+    for prefix in ["blocks.0.fc.0", "p_head.0", "v_norm"] {
+        shapes.push((format!("{prefix}.weight"), vec![D]));
+        shapes.push((format!("{prefix}.bias"), vec![D]));
+    }
+
+    let mut header = serde_json::Map::new();
+    header.insert(
+        "__metadata__".into(),
+        json!({
+            "schema": "cz-policy-v2",
+            "encoder": "policy128_v2",
+            "model_name": "tiny-policy-v2",
+            "input_dim": "128",
+            "num_actions": "38",
+            "hidden_dim": "16",
+            "num_blocks": "1",
+            "value_hidden": "8",
+            "rules_version": "7.x-20261226.1",
+            "step_penalty": "0.001",
+            "max_remaining_steps_scale": "40.0",
+        }),
+    );
+    let mut data = Vec::new();
+    for (name, shape) in shapes {
+        let start = data.len();
+        let mut values = vec![0.0_f32; shape.iter().product()];
+        if name == "v_mlp.2.bias" {
+            values[3] = 0.5;
+        }
+        data.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        header.insert(
+            name,
+            json!({ "dtype": "F32", "shape": shape, "data_offsets": [start, data.len()] }),
+        );
+    }
+    let header = Value::Object(header).to_string();
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header.as_bytes());
+    bytes.extend_from_slice(&data);
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn c(text: &str) -> CString {
+    CString::new(text).unwrap()
+}
+
+/// Take ownership of a returned string, as callers do with `cz_string_free`.
+fn take(text: *mut c_char) -> String {
+    assert!(!text.is_null());
+    let owned = unsafe { CStr::from_ptr(text) }.to_str().unwrap().to_owned();
+    unsafe { cz_string_free(text) };
+    owned
+}
+
+fn create(options: &Value) -> Result<*mut Handle, String> {
+    let mut handle = ptr::null_mut();
+    let err = unsafe { cz_create_json(c(&options.to_string()).as_ptr(), &raw mut handle) };
+    if err.is_null() {
+        Ok(handle)
+    } else {
+        assert!(handle.is_null());
+        Err(take(err))
+    }
+}
+
+fn call_json(
+    f: unsafe extern "C" fn(*const Handle, *const c_char, *mut *mut c_char) -> *mut c_char,
+    handle: *const Handle,
+    body: &str,
+) -> Result<Value, String> {
+    let mut out = ptr::null_mut();
+    let err = unsafe { f(handle, c(body).as_ptr(), &raw mut out) };
+    if err.is_null() {
+        Ok(serde_json::from_str(&take(out)).unwrap())
+    } else {
+        Err(take(err))
+    }
+}
+
+fn info(handle: *const Handle) -> Value {
+    let mut out = ptr::null_mut();
+    assert!(unsafe { cz_info_json(handle, &raw mut out) }.is_null());
+    serde_json::from_str(&take(out)).unwrap()
+}
+
+/// The shared fixture with the identity the C ABI requires.
+fn fixture_request() -> Value {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/non_specialist.json"
+    ))
+    .unwrap();
+    let mut request = fixture["request"].clone();
+    request["recipe"]["is_cosmic"] = json!(false);
+    request["sims"] = json!(16);
+    request
+}
+
+struct TempModel(std::path::PathBuf);
+
+impl TempModel {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("craftzero-inference-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny-policy-v2.safetensors");
+        write_policy_v2(&path);
+        Self(dir)
+    }
+
+    fn model(&self) -> String {
+        self.0
+            .join("tiny-policy-v2.safetensors")
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+impl Drop for TempModel {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn abi_version_and_option_validation() {
+    assert_eq!(cz_abi_version(), 2);
+    let model = TempModel::new("options");
+    for bad in [
+        json!({}),
+        json!({ "model": model.model(), "unknown": 1 }),
+        json!({ "model": model.model(), "sims": 0 }),
+        json!({ "model": model.model(), "threads": 257 }),
+        json!({ "model": model.model(), "table_free_nodes": 10 }),
+        json!({ "model": "missing.safetensors" }),
+    ] {
+        assert!(create(&bad).is_err(), "{bad}");
+    }
+    let mut handle = ptr::null_mut();
+    let err = unsafe { cz_create_json(ptr::null(), &raw mut handle) };
+    assert_eq!(take(err), "null input");
+    assert!(handle.is_null());
+}
+
+#[test]
+fn policy_v2_advice_and_info_through_c_abi() {
+    let model = TempModel::new("search");
+    let handle = create(&json!({ "model": model.model(), "table_free": false })).unwrap();
+
+    let info = info(handle);
+    assert_eq!(info["status"], "ok");
+    assert_eq!(info["abi_version"], 2);
+    assert_eq!(info["max_steps"], SERVE_MAX_STEPS);
+    assert_eq!(info["model"]["schema"], "cz-policy-v2");
+    assert_eq!(info["model"]["encoder"], "policy128_v2");
+    assert_eq!(info["model"]["input_dim"], 128);
+    assert_eq!(info["options"]["table_free"], false);
+    assert_eq!(info["options"]["sims"], 512);
+
+    let request = fixture_request();
+    let advice = call_json(cz_advise_json, handle, &request.to_string()).unwrap();
+    assert_eq!(advice["meta"]["decision_source"], "search");
+    assert_eq!(advice["meta"]["max_steps"], SERVE_MAX_STEPS);
+
+    let req: AdviseRequest = serde_json::from_value(request).unwrap();
+    let recipe = req.recipe.to_input();
+    let ctx = build_resolved_context(
+        &recipe.provided_identity().unwrap(),
+        &recipe,
+        CrafterStats::from(&req.stats),
+        req.starting_quality,
+        req.target_quality,
+    );
+    let legal = legal_action_mask(&req.state.to_sim_state(), &ctx, false);
+    let action = usize::try_from(advice["action"].as_u64().expect("numeric action")).unwrap();
+    assert!(legal.get(action) == Some(&true), "illegal action {action}");
+    // Both heads come from the weights written above.
+    let heads = &advice["heads"];
+    assert_eq!(
+        (heads["p_success"].as_f64(), heads["rem_steps"].as_f64()),
+        (Some(0.5), Some(20.0))
+    );
+
+    assert!(call_json(cz_advise_json, handle, "{").is_err());
+    unsafe { cz_destroy(handle) };
+}
+
+#[test]
+fn table_free_mode_skips_the_solver_cache() {
+    let model = TempModel::new("table-free");
+    let cache = model.0.join("cache");
+    let handle = create(&json!({
+        "model": model.model(),
+        "table_free": true,
+        "table_free_nodes": 50_000,
+        "cache_dir": cache.to_string_lossy(),
+    }))
+    .unwrap();
+    let info = info(handle);
+    assert_eq!(info["options"]["table_free"], true);
+    assert_eq!(info["options"]["table_free_nodes"], 50_000);
+    assert!(info["options"]["cache_dir"].is_null());
+
+    let advice = call_json(cz_advise_json, handle, &fixture_request().to_string()).unwrap();
+    assert!(
+        advice["action"]
+            .as_u64()
+            .is_some_and(|a| a < NUM_ACTIONS as u64)
+    );
+    assert!(!cache.exists());
+    unsafe { cz_destroy(handle) };
+}
+
+#[test]
+fn legacy_create_matches_json_defaults() {
+    let model = TempModel::new("legacy");
+    let path = c(&model.model());
+    let mut handle = ptr::null_mut();
+    let err = unsafe { cz_create(path.as_ptr(), ptr::null(), ptr::null(), 1, &raw mut handle) };
+    assert!(err.is_null());
+    let legacy = info(handle);
+    unsafe { cz_destroy(handle) };
+    let handle = create(&json!({ "model": model.model() })).unwrap();
+    assert_eq!(info(handle)["options"], legacy["options"]);
+    unsafe { cz_destroy(handle) };
+}

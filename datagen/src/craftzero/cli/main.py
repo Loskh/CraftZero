@@ -17,18 +17,6 @@ def build_parser() -> argparse.ArgumentParser:
     policy_export.add_argument("--model", type=Path, required=True)
     policy_export.add_argument("--out", type=Path, required=True)
 
-    p_srv = sub.add_parser("serve", help="Run local HTTP inference server for Craftimizer")
-    p_srv.add_argument(
-        "--checkpoint",
-        default="runs/v4/exit44_soup/best.pt",
-        help="Path to CraftZero .pt checkpoint (default: runs/v4/exit44_soup/best.pt)",
-    )
-    p_srv.add_argument("--host", default="127.0.0.1")
-    p_srv.add_argument("--port", type=int, default=18421)
-    p_srv.add_argument("--sims", type=int, default=512)
-    p_srv.add_argument("--threads", type=int, default=4)
-    p_srv.add_argument("--log-dir", default="logs/serve")
-    p_srv.add_argument("--no-log", action="store_true")
     for command, arguments in {
         "prepare": "",
         "split": "",
@@ -115,23 +103,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.out.exists():
             raise SystemExit(f"Output already exists: {args.out}")
         export(args.model, args.out)
-        return 0
-    if args.command == "serve":
-        import uvicorn
-
-        from craftzero.serve import create_serve_app
-
-        ckpt = Path(args.checkpoint)
-        if not ckpt.is_file():
-            raise SystemExit(f"Checkpoint not found: {ckpt}")
-        log_dir = None if args.no_log else args.log_dir
-        app = create_serve_app(
-            ckpt,
-            default_sims=int(args.sims),
-            oracle_threads=int(args.threads),
-            log_dir=log_dir,
-        )
-        uvicorn.run(app, host=args.host, port=int(args.port))
         return 0
     from craftzero.v4.cycle import run
 

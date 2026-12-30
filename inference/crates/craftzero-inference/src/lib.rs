@@ -1,4 +1,7 @@
 //! C ABI for trusted in-process callers. See include/craftzero.h for ownership rules.
+mod options;
+#[cfg(test)]
+mod tests;
 mod types;
 
 use std::{
@@ -9,15 +12,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use craftzero_core::{SolverDiskCache, build_resolved_context};
-use craftzero_engine::{advise, protocol::AdviseRequest, response};
+use craftzero_core::{RULES_VERSION, SolverDiskCache, build_resolved_context};
+use craftzero_engine::{SERVE_MAX_STEPS, advise, protocol::AdviseRequest, response};
 use craftzero_nn::{NeuralBackend, SafetensorsMlp};
 use craftzero_search::InferenceEngine;
+use options::CreateOptions;
+use serde_json::{Value, json};
 use types::{CzAdvice, CzRequest};
+
+/// Version 2 adds `cz_create_json` and `cz_info_json`. Version 1 structs are unchanged.
+pub const ABI_VERSION: u32 = 2;
 
 pub struct Handle {
     engine: Mutex<InferenceEngine>,
     backend: Arc<dyn NeuralBackend>,
+    info: Value,
     #[cfg(feature = "catalog")]
     catalog: Option<craftzero_data::RaphaelCatalog>,
 }
@@ -33,7 +42,7 @@ impl Drop for Handle {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cz_abi_version() -> u32 {
-    1
+    ABI_VERSION
 }
 
 // All returned strings are owned by this library, including error messages.
@@ -59,6 +68,14 @@ fn boundary(f: impl FnOnce() -> Result<(), String>) -> *mut c_char {
     }
 }
 
+unsafe fn optional<'a>(p: *const c_char) -> Result<Option<&'a str>, String> {
+    if p.is_null() {
+        Ok(None)
+    } else {
+        unsafe { input(p) }.map(Some)
+    }
+}
+
 /// # Safety
 /// Non-null paths must be valid UTF-8 C strings. out must be a writable handle slot.
 #[unsafe(no_mangle)]
@@ -72,43 +89,112 @@ pub unsafe extern "C" fn cz_create(
     boundary(|| {
         let out = unsafe { out.as_mut() }.ok_or("null handle output")?;
         *out = ptr::null_mut();
-        if threads > 256 {
-            return Err("threads must be in 0..=256".into());
-        }
-        #[cfg(not(feature = "catalog"))]
-        if !catalog.is_null() {
-            return Err("library built without catalog support".into());
-        }
-        #[cfg(feature = "catalog")]
-        let catalog = if catalog.is_null() {
-            None
-        } else {
-            Some(craftzero_data::RaphaelCatalog::load_from_path(Path::new(
-                unsafe { input(catalog)? },
-            ))?)
+        let options = CreateOptions {
+            catalog: unsafe { optional(catalog)? }.map(str::to_owned),
+            cache_dir: unsafe { optional(cache_dir)? }.map(str::to_owned),
+            threads,
+            ..CreateOptions::new(unsafe { input(model)? }.to_owned())
         };
-        let backend: Arc<dyn NeuralBackend> =
-            Arc::new(SafetensorsMlp::load(unsafe { input(model)? }).map_err(|e| format!("{e:#}"))?);
-        let cache = if cache_dir.is_null() {
-            None
+        *out = Box::into_raw(Box::new(Handle::create(&options)?));
+        Ok(())
+    })
+}
+
+/// # Safety
+/// options must be a UTF-8 JSON C string. out must be a writable handle slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cz_create_json(
+    options: *const c_char,
+    out: *mut *mut Handle,
+) -> *mut c_char {
+    boundary(|| {
+        let out = unsafe { out.as_mut() }.ok_or("null handle output")?;
+        *out = ptr::null_mut();
+        let options: CreateOptions =
+            serde_json::from_str(unsafe { input(options)? }).map_err(|e| e.to_string())?;
+        *out = Box::into_raw(Box::new(Handle::create(&options)?));
+        Ok(())
+    })
+}
+
+/// # Safety
+/// handle must be live for the call. out must be a writable pointer slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cz_info_json(handle: *const Handle, out: *mut *mut c_char) -> *mut c_char {
+    boundary(|| {
+        let out = unsafe { out.as_mut() }.ok_or("null JSON output")?;
+        *out = ptr::null_mut();
+        let h = unsafe { handle.as_ref() }.ok_or("null handle")?;
+        let mut info = h.info.clone();
+        info["status"] = json!(if h.engine.is_poisoned() {
+            "recovering"
         } else {
-            let dir = Path::new(unsafe { input(cache_dir)? });
-            Some(Arc::new(
-                SolverDiskCache::new(dir.to_owned(), 2048).with_async_write(true),
-            ))
-        };
-        let engine = InferenceEngine::new_with_cache(backend.clone(), 512, threads as usize, cache);
-        *out = Box::into_raw(Box::new(Handle {
-            engine: Mutex::new(engine),
-            backend,
-            #[cfg(feature = "catalog")]
-            catalog,
-        }));
+            "ok"
+        });
+        *out = owned(info.to_string());
         Ok(())
     })
 }
 
 impl Handle {
+    fn create(options: &CreateOptions) -> Result<Self, String> {
+        let tuning = options.tuning()?;
+        let table_free = options.table_free.unwrap_or(tuning.table_free);
+        #[cfg(not(feature = "catalog"))]
+        if options.catalog.is_some() {
+            return Err("library built without catalog support".into());
+        }
+        #[cfg(feature = "catalog")]
+        let catalog = options
+            .catalog
+            .as_deref()
+            .map(|p| craftzero_data::RaphaelCatalog::load_from_path(Path::new(p)))
+            .transpose()?;
+        let backend: Arc<dyn NeuralBackend> =
+            Arc::new(SafetensorsMlp::load(&options.model).map_err(|e| format!("{e:#}"))?);
+        // Table-free mode builds no Raphael DP tables, so it has nothing to cache.
+        let cache = options
+            .cache_dir
+            .as_deref()
+            .filter(|_| !table_free)
+            .map(|dir| {
+                Arc::new(
+                    SolverDiskCache::new(Path::new(dir).to_owned(), options.cache_max_mb)
+                        .with_async_write(true),
+                )
+            });
+        let info = json!({
+            "abi_version": ABI_VERSION,
+            "rules_version": RULES_VERSION,
+            "max_steps": SERVE_MAX_STEPS,
+            "model": backend.model_info(),
+            "options": {
+                "sims": options.sims,
+                "threads": options.threads,
+                "table_free": table_free,
+                "table_free_nodes": options.table_free_nodes,
+                "cache_dir": cache.as_ref().map(|c| c.dir.to_string_lossy().into_owned()),
+                "catalog": options.catalog,
+                "tuning": tuning,
+            },
+        });
+        let engine = InferenceEngine::new_with_cache(
+            backend.clone(),
+            options.sims,
+            options.threads as usize,
+            cache,
+        )
+        .with_table_free(table_free, options.table_free_nodes)
+        .with_search_tuning(tuning);
+        Ok(Self {
+            engine: Mutex::new(engine),
+            backend,
+            info,
+            #[cfg(feature = "catalog")]
+            catalog,
+        })
+    }
+
     fn run(
         &self,
         req: &AdviseRequest,

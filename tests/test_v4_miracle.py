@@ -63,13 +63,3 @@ def test_material_miracle_confirmed_mechanics():
     with pytest.raises(ValueError):
         replace(act_outcomes[0][1], material_miracle_available=True)
 
-
-def test_served_miracle_is_single_use():
-    from pydantic import ValidationError
-
-    from craftzero.serve import StatePayload
-
-    StatePayload(material_miracle_available=True)
-    StatePayload(material_miracle_remaining_seconds=12.5)
-    with pytest.raises(ValidationError, match="activated again"):
-        StatePayload(material_miracle_available=True, material_miracle_remaining_seconds=1)

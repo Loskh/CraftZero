@@ -11,31 +11,27 @@ CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离�
 | 协议 | `cz-policy-v2`：严格时齐的纯 MDP 编码（`x[15] = 0`，`x[57] = 0`） |
 | 网络 | 固定 512×4，`value_hidden = 256`，约 236 万参数 |
 | 步数上限 | 128 |
-| 收尾 | 无表确定性接管（`--table-free`），不构建 Raphael DP 表 |
+| 收尾 | 无表确定性接管（`table_free`），不构建 Raphael DP 表 |
 | 权重 SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
 权重文件 `v2r_xp04_nj025_750.safetensors` 随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
 
-## 快速开始：运行推理服务
+## 快速开始：构建核心库
 
-需要支持 Rust 2024 edition 的工具链（1.85 或更新）。在仓库根目录构建：
-
-```powershell
-cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-serve --features "long-crafts,v8-tablefree-default"
-```
-
-启动服务。`--table-free` 和 `--model` **都必须在运行时传入**：编译特性只设定搜索预设，不会替你关闭 DP 表，也不会自动找到 V2 权重。
+CraftZero 以进程内核心库的形式提供（C ABI + C# 绑定），没有 HTTP 服务。需要支持 Rust 2024 edition 的工具链（1.85 或更新）。在仓库根目录构建：
 
 ```powershell
-inference/target/release/craftzero-serve --table-free --model <path>/v2r_xp04_nj025_750.safetensors
+cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero-inference --features "catalog,long-crafts,v8-tablefree-default"
 ```
 
-```powershell
-curl http://127.0.0.1:8765/health
+产物为 `inference/target/release/craftzero_inference.dll`（Linux 为 `libcraftzero_inference.so`）。`v8-tablefree-default` 构建默认使用无表模式，创建实例时只需给出权重路径：
+
+```csharp
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+Console.WriteLine(engine.InfoJson());
 ```
 
-`/health` 应返回 `"schema_version": "cz-policy-v2"` 和上面的 SHA-256，建议响应中的 `meta.max_steps` 应为 `128`。协议与参数见 [HTTP 接口](docs/serve-api.md)。服务默认把请求和决策写入 `logs/serve/YYYY-MM-DD.jsonl`，可用 `--no-log` 关闭。
-
+`InfoJson()` 应返回 `"schema": "cz-policy-v2"`、上面的 SHA-256、`"table_free": true` 和 `"max_steps": 128`。选项与请求格式见 [JSON 接口](docs/api.md)，C / C# 接入见[进程内推理](docs/native-inference.md)。库本身不写日志。
 ## 结果
 
 ### 无表部署（619 项 Val，每项 16 个种子，共 9,904 局）
@@ -49,7 +45,7 @@ curl http://127.0.0.1:8765/health
 - 无表与对照记录的净胜局差为 0。
 - `esc_soft_fast` 的模拟次数比此前 v2h 带表服务预设少 32.9%。
 - 冷启动对比（[记录](docs/champion/cold5_zero_table_bench.json)）：4.09 秒对 31.79 秒（快 7.8 倍），峰值内存 112.5 MiB 对 1,433.5 MiB（省 12.7 倍）。
-- 常驻服务内存约 25 MiB。Raphael DP 表在大面板评测中使进程占用达 3–5 GiB。
+- 常驻库实例内存约 25 MiB。Raphael DP 表在大面板评测中使进程占用达 3–5 GiB。
 
 ### 四面板正式验收（B07：冠军零表引擎）
 
@@ -77,7 +73,7 @@ curl http://127.0.0.1:8765/health
 - [复现指南](docs/reproduce.md)：用发布包评测，或从零训练
 - [评测协议](docs/evaluation.md)
 - [架构](docs/architecture.md)
-- [HTTP 接口](docs/serve-api.md)
+- [JSON 接口](docs/api.md)
 - [进程内推理（C / C#）](docs/native-inference.md)
 - [V2 数据集](docs/dataset-v2.md)
 - [模型说明](models/README.md)

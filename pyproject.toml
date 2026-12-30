@@ -24,7 +24,7 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [dependency-groups]
-dev = ["pytest>=8", "httpx", "ruff"]
+dev = ["pytest>=8", "ruff"]
 
 [build-system]
 requires = ["hatchling"]
