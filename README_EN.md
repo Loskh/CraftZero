@@ -14,7 +14,7 @@ CraftZero is a research project on sequential decision-making for **Final Fantas
 | Finishing | Table-free deterministic handoff (`table_free`), no Raphael DP table |
 | Weights SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-The weights file `v2r_xp04_nj025_750.safetensors` is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
+The weights file `craftzero-v2-1230.safetensors` is distributed with the release bundle and is not stored in git. See [lineage.json](docs/champion/lineage.json) for its ancestry and training arguments.
 
 ## Quick start: build the core library
 
@@ -27,7 +27,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 The output is `inference/target/release/craftzero_inference.dll` (`libcraftzero_inference.so` on Linux). Builds with `v8-tablefree-default` use table-free mode by default, so an instance needs only the weights path:
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
 Console.WriteLine(engine.InfoJson());
 ```
 

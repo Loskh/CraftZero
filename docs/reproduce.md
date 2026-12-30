@@ -15,7 +15,7 @@
 
 ### 1. 校验权重
 
-把发布包中的 `v2r_xp04_nj025_750.safetensors` 放到任意目录，下文记作 `<model>`。
+把发布包中的 `craftzero-v2-1230.safetensors` 放到任意目录，下文记作 `<model>`。
 
 ```powershell
 (Get-FileHash <model> -Algorithm SHA256).Hash.ToLower()   # Linux: sha256sum <model>

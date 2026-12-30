@@ -14,7 +14,7 @@ CraftZero 是面向《最终幻想14》生产工序决策的研究项目：离�
 | 收尾 | 无表确定性接管（`table_free`），不构建 Raphael DP 表 |
 | 权重 SHA-256 | `85d39c1248aabb06b3ed2070ac28c2e38992fde944228744ec11b7f2340b602d` |
 
-权重文件 `v2r_xp04_nj025_750.safetensors` 随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
+权重文件 `craftzero-v2-1230.safetensors` 随发布包分发，不进入 git。来源与训练参数见 [lineage.json](docs/champion/lineage.json)。
 
 ## 快速开始：构建核心库
 
@@ -27,7 +27,7 @@ cargo build --locked --release --manifest-path inference/Cargo.toml -p craftzero
 产物为 `inference/target/release/craftzero_inference.dll`（Linux 为 `libcraftzero_inference.so`）。`v8-tablefree-default` 构建默认使用无表模式，创建实例时只需给出权重路径：
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
 Console.WriteLine(engine.InfoJson());
 ```
 

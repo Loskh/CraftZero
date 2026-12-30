@@ -19,7 +19,7 @@ CraftZero predicts crafting actions and outcomes for Final Fantasy XIV. The mode
 
 | Property | Value |
 | --- | --- |
-| File | `v2r_xp04_nj025_750.safetensors` |
+| File | `craftzero-v2-1230.safetensors` |
 | Architecture | 512 wide, 4 residual blocks, `value_hidden` 256, 2.36M parameters, FP32 |
 | Schema | `cz-policy-v2`, encoder `policy128_v2`, 128 inputs, 38 actions |
 | Step limit | 128 |
@@ -34,7 +34,7 @@ The weights are distributed with the release bundle. Training ancestry and argum
 Build the `craftzero-inference` core library with `--features "catalog,long-crafts,v8-tablefree-default"`, then create an instance:
 
 ```csharp
-using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"v2r_xp04_nj025_750.safetensors\"}");
+using var engine = CraftZero.Inference.FromOptionsJson("{\"model\":\"craftzero-v2-1230.safetensors\"}");
 ```
 
 This build uses table-free mode by default. See the [JSON API](https://github.com/Loskh/CraftZero/blob/main/docs/api.md) and the [reproduction guide](https://github.com/Loskh/CraftZero/blob/main/docs/reproduce-en.md). The model requires CraftZero's feature encoder and action mapping. Changes to game rules, unseen recipes or incorrect state inputs may affect recommendation quality.

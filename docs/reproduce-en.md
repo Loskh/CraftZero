@@ -15,7 +15,7 @@ Path A evaluates and serves the weights from the release bundle. Path B trains f
 
 ### 1. Verify the weights
 
-Put `v2r_xp04_nj025_750.safetensors` from the release bundle in any directory, called `<model>` below.
+Put `craftzero-v2-1230.safetensors` from the release bundle in any directory, called `<model>` below.
 
 ```powershell
 (Get-FileHash <model> -Algorithm SHA256).Hash.ToLower()   # Linux: sha256sum <model>
