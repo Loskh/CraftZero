@@ -281,3 +281,117 @@ fn reset_answers_like_a_new_handle() {
 
     assert_eq!(take(unsafe { cz_reset(ptr::null()) }), "null handle");
 }
+
+fn trace_lines(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn merge(prev: Option<&Value>, delta: &Value) -> Value {
+    match (prev, delta) {
+        (Some(Value::Object(before)), Value::Object(change)) => {
+            let mut out = before.clone();
+            for (k, v) in change {
+                let merged = merge(before.get(k), v);
+                out.insert(k.clone(), merged);
+            }
+            Value::Object(out)
+        }
+        (_, v) => v.clone(),
+    }
+}
+
+#[test]
+fn trace_writes_one_replayable_file_per_craft() {
+    let model = TempModel::new("trace");
+    let dir = model.0.join("traces");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..4 {
+        std::fs::write(dir.join(format!("20000101-000000-00{i}Z-1.jsonl")), "").unwrap();
+    }
+    std::fs::write(dir.join("notes.txt"), "").unwrap();
+    let handle =
+        create(&json!({ "model": model.model(), "table_free": true, "table_free_nodes": 50_000 }))
+            .unwrap();
+    let dir_c = c(&dir.to_string_lossy());
+    let client = c("test-host");
+    assert_eq!(
+        unsafe { cz_trace(handle, dir_c.as_ptr(), 3, client.as_ptr()) },
+        ptr::null_mut()
+    );
+
+    let mut first = fixture_request();
+    first["craft_id"] = json!("craft-a");
+    let mut second = first.clone();
+    second["state"]["step"] = json!(2);
+    let a = call_json(cz_advise_json, handle, &first.to_string()).unwrap();
+    let b = call_json(cz_advise_json, handle, &second.to_string()).unwrap();
+    assert_eq!(b["meta"]["cache_hit"], true);
+    assert!(call_json(cz_advise_json, handle, "{").is_err());
+    let mut other = first.clone();
+    other["craft_id"] = json!("craft-b");
+    // A new craft resets the handle: the prepared scenario is gone.
+    let c_answer = call_json(cz_advise_json, handle, &other.to_string()).unwrap();
+    assert_eq!(c_answer["meta"]["cache_hit"], false);
+    assert_eq!(
+        unsafe { cz_trace(handle, ptr::null(), 0, ptr::null()) },
+        ptr::null_mut()
+    );
+    call_json(cz_advise_json, handle, &other.to_string()).unwrap();
+    unsafe { cz_destroy(handle) };
+
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .collect();
+    files.sort();
+    // keep = 3: two old files went when the first craft started, one more for the second.
+    assert_eq!(files.len(), 3);
+    assert!(dir.join("notes.txt").exists());
+    let ours: Vec<_> = files
+        .iter()
+        .filter(|p| !p.to_string_lossy().contains("20000101"))
+        .collect();
+    assert_eq!(ours.len(), 2);
+    let recipe = first["recipe"]["recipe_id"].as_u64().unwrap();
+    assert!(
+        ours[0]
+            .to_string_lossy()
+            .ends_with(&format!("Z-{recipe}.jsonl"))
+    );
+
+    let lines = trace_lines(ours[0]);
+    assert_eq!(lines.len(), 4);
+    let head = &lines[0];
+    assert_eq!(head["v"], 1);
+    assert_eq!(head["client"], "test-host");
+    assert_eq!(head["model"], "tiny-policy-v2.safetensors");
+    assert_eq!(head["abi"], ABI_VERSION);
+    assert_eq!(head["options"]["table_free"], true);
+    assert_eq!(head["options"]["table_free_nodes"], 50_000);
+    assert!(head["options"].get("model").is_none());
+    assert!(head["sha256"].as_str().is_some_and(|s| s.len() == 64));
+    assert!(head["time"].as_str().is_some_and(|s| s.ends_with('Z')));
+
+    assert_eq!(lines[1]["req"], first);
+    assert_eq!(lines[1]["res"], a);
+    assert_eq!(lines[2]["req"], json!({ "state": { "step": 2 } }));
+    assert_eq!(merge(Some(&lines[1]["req"]), &lines[2]["req"]), second);
+    assert_eq!(merge(Some(&a), &lines[2]["res"]), b);
+    assert_eq!(lines[3]["req"], json!("{"));
+    assert!(lines[3]["err"].is_string());
+    assert!(lines[3].get("res").is_none());
+
+    let other_lines = trace_lines(ours[1]);
+    assert_eq!(
+        other_lines.len(),
+        2,
+        "calls after cz_trace(NULL) are not traced"
+    );
+    assert_eq!(other_lines[1]["req"], other);
+    assert_eq!(other_lines[1]["res"], c_answer);
+}

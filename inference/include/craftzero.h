@@ -6,7 +6,7 @@ extern "C" {
 #endif
 
 /* ABI v3, x64, C calling convention, default alignment. Boolean fields are 0/1.
- * v2 adds cz_create_json and cz_info_json, v3 adds cz_reset.
+ * v2 adds cz_create_json and cz_info_json, v3 adds cz_reset and cz_trace.
  * The v1 structs and functions are unchanged. */
 typedef struct CzHandle CzHandle;
 typedef struct CzRecipe {
@@ -118,6 +118,11 @@ char *cz_lookup_json(const CzHandle *handle, const char *query, char **out);
 /* Drop all search trees, prepared scenarios and background probes and reseed the RNG.
  * The handle then answers like a newly created one without reloading the model. */
 char *cz_reset(const CzHandle *handle);
+/* Trace every later cz_advise_json call to JSON Lines in dir, one file per craft_id named
+ * <UTC yyyyMMdd-HHmmss-fff>Z-<recipe_id>.jsonl. A new craft_id resets the handle first and deletes
+ * the oldest .jsonl files in dir beyond keep (0 = 50, at most 1000). client names the host in
+ * each file. A null dir stops tracing. See docs/native-inference.md for the line format. */
+char *cz_trace(const CzHandle *handle, const char *dir, uint32_t keep, const char *client);
 void cz_string_free(char *text);
 /* Destroy each handle once after all calls have returned. */
 void cz_destroy(CzHandle *handle);

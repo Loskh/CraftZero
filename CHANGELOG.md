@@ -10,7 +10,8 @@
 
 - `cz_create_json`：用 JSON 选项创建实例，支持 `table_free`、`table_free_nodes`、`uncertain_escape`、`confident_budget`、`low_value_threshold` 等此前只有服务端才有的参数。
 - `cz_info_json`：返回模型元数据、解析后的选项和状态，替代 `/health`。
-- `cz_reset`（ABI v3，C# 为 `Inference.Reset()`）：清空全部搜索树、已准备的配方场景和后台探测，并重置随机数。之后的回答与新建实例一致，不重新加载模型。宿主可在每次制作前调用，使记录的请求能从头重放。
+- `cz_reset`（ABI v3，C# 为 `Inference.Reset()`）：清空全部搜索树、已准备的配方场景和后台探测，并重置随机数。之后的回答与新建实例一致，不重新加载模型。
+- `cz_trace`（ABI v3，C# 为 `Inference.Trace()`）：把 `cz_advise_json` 调用按制作记录为可重放的 JSON Lines。每个新 `craft_id` 先重置实例，再写一个新文件，只保留最新的若干个。每行只记录与上一次相比变化的部分。格式见[进程内推理](docs/native-inference.md#记录格式)。
 
 ### 变更
 
@@ -23,7 +24,7 @@
 
 ### English
 
-The HTTP mode is gone. CraftZero ships only as the in-process `craftzero-inference` core library (C ABI v3 and the C# binding). Build it with `--features "catalog,long-crafts,v8-tablefree-default"` and create instances with `cz_create_json` (`Inference.FromOptionsJson` in C#); that build defaults to table-free mode. New `cz_create_json` options replace the former server flags and `cz_info_json` replaces `/health`. ABI v3 adds `cz_reset` (`Inference.Reset()` in C#), which returns a handle to its freshly created state without reloading the model, so a host can replay a recorded craft from the start. Removed `craftzero-serve`, the Python `craftzero serve` command and its FastAPI, uvicorn and pydantic dependencies. `docs/serve-api.md` is now `docs/api.md`. CraftZero source is now under the MIT License instead of AGPL-3.0; model weights and data stay under CC BY-NC-SA 4.0 and Raphael components under Apache-2.0.
+The HTTP mode is gone. CraftZero ships only as the in-process `craftzero-inference` core library (C ABI v3 and the C# binding). Build it with `--features "catalog,long-crafts,v8-tablefree-default"` and create instances with `cz_create_json` (`Inference.FromOptionsJson` in C#); that build defaults to table-free mode. New `cz_create_json` options replace the former server flags and `cz_info_json` replaces `/health`. ABI v3 adds `cz_reset` (`Inference.Reset()` in C#), which returns a handle to its freshly created state without reloading the model, and `cz_trace` (`Inference.Trace()`), which records each craft's `cz_advise_json` calls as a replayable JSON Lines file of per-call changes, resets the handle at each new `craft_id` and keeps only the newest files. Removed `craftzero-serve`, the Python `craftzero serve` command and its FastAPI, uvicorn and pydantic dependencies. `docs/serve-api.md` is now `docs/api.md`. CraftZero source is now under the MIT License instead of AGPL-3.0; model weights and data stay under CC BY-NC-SA 4.0 and Raphael components under Apache-2.0.
 
 ## [2.0.0](https://github.com/Loskh/CraftZero/compare/v1.1.1...v2.0.0) — 2026-12-30
 
