@@ -30,6 +30,12 @@ Console.WriteLine(engine.InfoJson());
 3. Gumbel Sequential Halving MCTS expands action outcomes and condition branches explicitly, and softens the priors at uncertain roots (`esc_soft`).
 4. The table-free handoff searches for a finishing route verified against every chance branch, and plays it once found.
 
+## Known limitations
+
+- **Required-quality recipes are not modeled.** Some Expert recipes set a minimum quality, and finishing below it fails the craft just like running out of durability. Examples are Smaller Water Otter Fountain Lumber and Aetherial Arbor Lumber. The input has no flag for this, so the model cannot tell these recipes apart. The training reward punishes "finished below quality" much less than running out of durability, and the search's safety mask keeps only actions that are certain to finish. As a result these crafts never fail on durability but often fail on quality.
+- **Search adds little.** On Expert recipes, 512 simulations improve only slightly on the network alone. During training the value head does not learn from search games (`exit_val_weight` is 0).
+- **At most 128 steps.** Training and inference both stop at 128 steps (80 without `long-crafts`). Regular recipes never need that many, but long crafts with low gear in Cosmic Exploration get cut off.
+
 ## Documentation
 
 - [Reproduction guide](docs/reproduce-en.md): evaluate the release bundle or train from scratch
